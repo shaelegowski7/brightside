@@ -109,7 +109,9 @@ def test_soft_flags_produce_amber_pass():
         est_monthly_sales=30,
         buybox_price_pence=None,
         lowest_fba_offer_pence=2000,
-        buybox_avg_90d_pence=1900,
+        # Above the live offer, so the 90-day cap doesn't bite here (that's
+        # test_no_buybox_spike_is_capped_by_90_day_average's job).
+        buybox_avg_90d_pence=2100,
         rank_history_days=45,
         fees=FeeInput(
             referral_fee_pence=300,
@@ -127,6 +129,21 @@ def test_soft_flags_produce_amber_pass():
     # net_profit = 2000 - 744 - 27 - 40 - 800(buy_price) = 389
     assert result.net_profit_pence == 389
     assert result.roi == pytest.approx(0.48625)
+
+
+def test_no_buybox_spike_is_capped_by_90_day_average():
+    """LEGO 76459, 2026-10-22: Amazon out of stock, buy box suppressed, the
+    lowest FBA offer at £27.99 against a 90-day average of £12.36. Pricing
+    off the spike quoted a £16.23 max buy; the set sells at £11-13."""
+    from app.decision.engine import resolve_sell_price
+
+    assert resolve_sell_price(None, 1236, 2799) == (1236, True)
+    # Below the average, the live offer is the realistic price.
+    assert resolve_sell_price(None, 1236, 1099) == (1099, True)
+    # No history to cap against: the live offer is all there is.
+    assert resolve_sell_price(None, None, 2799) == (2799, True)
+    # A live buy box is unchanged.
+    assert resolve_sell_price(1500, 1236, 2799) == (1236, False)
 
 
 def test_no_live_offers_hard_rejects_with_no_sell_price():

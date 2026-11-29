@@ -127,7 +127,7 @@ def _format_entry(asin, stage2, name, buy_price_pence, result, cfg, costs, sell_
                   category_rank_percentile, gating_status) -> str:
     pct = f"{category_rank_percentile:.3%}" if category_rank_percentile is not None else "n/a"
     avg90 = f"{stage2.buybox_avg_90d_pence / 100:.2f}" if stage2.buybox_avg_90d_pence else "n/a"
-    price_source = "min(buybox, 90d avg)" if stage2.buybox_price_pence else "no buybox, lowest FBA"
+    price_source = "min(buybox, 90d avg)" if stage2.buybox_price_pence else "no buybox, min(lowest FBA, 90d avg)"
     amazon_stock = (f"{stage2.amazon_instock_pct_90:.0%}" if stage2.amazon_instock_pct_90 is not None else "n/a")
 
     lines = [

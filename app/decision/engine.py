@@ -5,7 +5,7 @@ Implements the formula from fba-deal-scanner-spec.md ("Decision engine"),
 with one deliberate correction — see NOTE below — and the 2026-10-01
 criteria update (cost lines marked *):
 
-    sell_price     = min(current buy box, 90-day avg buy box), else lowest FBA offer
+    sell_price     = min(current buy box, 90-day avg buy box), else min(lowest FBA offer, 90-day avg)
     amazon_fees    = (referral_fee + fba_fulfilment_fee) * (1.15 if fees estimated*)
     total_fees     = amazon_fees * (1 + digital_services_fee*) * fee_vat_mult
     our_share      = est_monthly_sales / (fba_offer_count + 1)
@@ -192,11 +192,18 @@ def resolve_sell_price(buybox_pence: int | None, buybox_avg_90d_pence: int | Non
                        lowest_fba_offer_pence: int | None) -> tuple[int | None, bool]:
     """(sell price, fell back to lowest FBA offer). The lower of the current
     and 90-day average buy box, so a temporary spike can't carry a deal.
-    Callers price fees off this too, so referral matches what's scored."""
+    Callers price fees off this too, so referral matches what's scored.
+
+    The no-buy-box fallback is capped by the 90-day average the same way. A
+    missing buy box usually means Amazon has just run out and the remaining
+    offers sit at a spike: LEGO 76459 on 2026-10-22 had its lowest FBA offer
+    at £27.99 against a 90-day average of £12.36 (Amazon's normal £11-13),
+    which priced a £16.23 max buy for a set that sells at a loss above ~£5."""
     if buybox_pence is not None:
         return (min(buybox_pence, buybox_avg_90d_pence) if buybox_avg_90d_pence else buybox_pence), False
     if lowest_fba_offer_pence is not None:
-        return lowest_fba_offer_pence, True
+        return (min(lowest_fba_offer_pence, buybox_avg_90d_pence) if buybox_avg_90d_pence
+                else lowest_fba_offer_pence), True
     return None, False
 
 
