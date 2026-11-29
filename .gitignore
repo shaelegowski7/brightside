@@ -37,3 +37,7 @@ sourcing_list.txt
 # is no scraper that can rebuild it.
 data/*
 !data/vp_feed.csv
+
+# eBay Browse quota counter and search cache (tools/ebay_hunt.py)
+ebay_calls.json
+ebay_search_cache.json

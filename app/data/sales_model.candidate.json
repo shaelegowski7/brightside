@@ -1,0 +1,41 @@
+{
+ "built": "2026-11-01",
+ "censored_sales": 25,
+ "all": {
+  "a": 3.0236,
+  "b": -0.3603,
+  "n": 969,
+  "rank_min": 1,
+  "rank_max": 489307
+ },
+ "categories": {
+  "Home & Garden": {
+   "a": 2.7986,
+   "b": -0.3025,
+   "n": 302,
+   "rank_min": 1,
+   "rank_max": 495041
+  },
+  "DIY & Tools": {
+   "a": 2.6302,
+   "b": -0.2608,
+   "n": 242,
+   "rank_min": 2,
+   "rank_max": 468739
+  },
+  "Toys & Games": {
+   "a": 3.4991,
+   "b": -0.4344,
+   "n": 216,
+   "rank_min": 6,
+   "rank_max": 274772
+  },
+  "Stationery & Office Supplies": {
+   "a": 1.3979,
+   "b": 0.0,
+   "n": 52,
+   "rank_min": 9134,
+   "rank_max": 491411
+  }
+ }
+}
