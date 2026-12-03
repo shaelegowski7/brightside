@@ -192,3 +192,108 @@ def test_endpoint_requires_auth_and_reports_sources(monkeypatch):
     assert data["sources"]["sheet"]["ok"] is False and "GOOGLE_SERVICE_ACCOUNT_JSON" in data["sources"]["sheet"]["error"]
     assert data["amazon"]["fulfillable"] == 1
     bd._cache.clear()
+
+
+def _listing(sku, *, errors=(), status=("BUYABLE", "DISCOVERABLE"), updated="2026-12-03T10:34:56Z"):
+    return {"sku": sku, "asin": "B0" + sku, "title": f"Item {sku}", "status": list(status), "condition": "new_new",
+            "created": "", "last_updated": updated, "price": 10.0, "channel": "FBA", "fbm_quantity": None,
+            "issues": [{"severity": "ERROR", "message": m} for m in errors]}
+
+
+def test_listing_problems_show_buyable_and_put_unbuyable_first():
+    out = _combined(listings=[_listing("A", errors=["minor"]), _listing("B", errors=["blocks"], status=["DISCOVERABLE"])])
+    probs = out["amazon"]["listing_problems"]
+    assert [p["sku"] for p in probs] == ["B", "A"]
+    assert probs[0]["buyable"] is False and probs[1]["buyable"] is True
+    assert probs[0]["last_updated"] == "2026-12-03T10:34:56Z"
+
+
+def _stub_amazon(monkeypatch, listings_rows):
+    from app import seller_central as sc
+    calls = {"inventory": 0, "listings": 0, "orders": 0}
+
+    def inv():
+        calls["inventory"] += 1
+        return sc.Page([])
+
+    def lis():
+        calls["listings"] += 1
+        return sc.Page(list(listings_rows()))
+
+    def orders():
+        calls["orders"] += 1
+        return sc.Page([])
+    monkeypatch.setattr(sc, "fba_inventory", inv)
+    monkeypatch.setattr(sc, "listings", lis)
+    monkeypatch.setattr(sc, "recent_orders", orders)
+    monkeypatch.setattr(bd, "get_config", lambda: {"dashboard": {"sheet_id": ""}})
+    bd._cache.clear()
+    return calls
+
+
+def test_listings_recheck_skips_orders_and_is_rate_limited(monkeypatch):
+    rows = [[_listing("A", errors=["bad value"])]]
+    calls = _stub_amazon(monkeypatch, lambda: rows[0])
+    first = bd.get_dashboard()
+    assert len(first["amazon"]["listing_problems"]) == 1
+
+    rows[0] = [_listing("A")]                          # fixed on Amazon's side
+    assert len(bd.get_dashboard(refresh="listings")["amazon"]["listing_problems"]) == 1   # under 15s: cached
+    bd._cache["state"]["listings_at"] -= bd.LISTINGS_MIN_REFRESH_SECONDS
+    again = bd.get_dashboard(refresh="listings")
+    assert again["amazon"]["listing_problems"] == []
+    assert calls == {"inventory": 2, "listings": 2, "orders": 1}   # orders not re-read
+    bd._cache.clear()
+
+
+def test_recheck_one_listing_updates_the_cached_dashboard(monkeypatch):
+    from app import seller_central as sc
+    _stub_amazon(monkeypatch, lambda: [_listing("A", errors=["bad"]), _listing("B", errors=["also bad"])])
+    bd.get_dashboard()
+    monkeypatch.setattr(sc, "listing_item", lambda sku: _listing(sku))
+    out = bd.recheck_listing("A")
+    assert out["recheck"]["fixed"] is True and out["recheck"]["sku"] == "A"
+    assert [p["sku"] for p in out["amazon"]["listing_problems"]] == ["B"]
+
+    monkeypatch.setattr(sc, "listing_item", lambda sku: _listing(sku, errors=["still bad"], status=["DISCOVERABLE"]))
+    out = bd.recheck_listing("B")
+    assert out["recheck"]["fixed"] is False and out["recheck"]["errors"] == ["still bad"]
+    assert out["amazon"]["listing_problems"][0]["checked_at"] == out["recheck"]["checked_at"]
+    bd._cache.clear()
+
+
+def test_listing_item_reads_one_sku(monkeypatch):
+    from app import seller_central as sc, spapi_client
+    seen = {}
+    monkeypatch.setattr(sc, "_ids", lambda: ("SELLER", "MKT"))
+
+    def fake_get(path, params):
+        seen["path"], seen["params"] = path, params
+        return {"sku": "HAYNES/1", "summaries": [{"asin": "1785214438", "itemName": "Volvo", "status": ["DISCOVERABLE"],
+                                                  "lastUpdatedDate": "2026-12-03T10:34:56Z"}],
+                "issues": [{"severity": "ERROR", "message": "Is Used By Who"}]}
+    monkeypatch.setattr(spapi_client, "_get", fake_get)
+    row = sc.listing_item("HAYNES/1")
+    assert seen["path"].endswith("/items/SELLER/HAYNES%2F1")
+    assert row["last_updated"] == "2026-12-03T10:34:56Z" and row["issues"][0]["message"] == "Is Used By Who"
+    monkeypatch.setattr(spapi_client, "_get", lambda path, params: None)
+    with pytest.raises(sc.SellerCentralError):
+        sc.listing_item("X")
+
+
+def test_recheck_endpoint(monkeypatch):
+    from app import seller_central as sc
+    client = TestClient(app)
+    assert client.post("/dashboard/recheck-listing", json={"sku": "A"}).status_code == 401
+    _stub_amazon(monkeypatch, lambda: [_listing("A", errors=["bad"])])
+    monkeypatch.setattr(sc, "listing_item", lambda sku: _listing(sku))
+    resp = client.post("/dashboard/recheck-listing", headers=AUTH_HEADERS, json={"sku": "A"})
+    assert resp.status_code == 200 and resp.json()["recheck"]["fixed"] is True
+
+    def down(sku):
+        raise sc.SellerCentralError("Couldn't get that listing from Amazon")
+    monkeypatch.setattr(sc, "listing_item", down)
+    resp = client.post("/dashboard/recheck-listing", headers=AUTH_HEADERS, json={"sku": "A"})
+    assert resp.status_code == 502 and "Couldn't get" in resp.json()["detail"]
+    assert client.get("/dashboard.json?refresh=listings", headers=AUTH_HEADERS).status_code == 200
+    bd._cache.clear()

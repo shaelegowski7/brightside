@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 
 from . import spapi_client
 from .config import get_settings
@@ -74,7 +75,7 @@ def listings(max_pages: int = 50) -> Page:
     seller, mk = _ids()
     rows, token, partial = [], None, False
     for page in range(max_pages):
-        params = {"marketplaceIds": mk, "includedData": "summaries,offers,issues,fulfillmentAvailability",
+        params = {"marketplaceIds": mk, "includedData": _LISTING_DATA,
                   "pageSize": 20, "sortBy": "createdDate", "sortOrder": "DESC"}
         if token:
             params["pageToken"] = token
@@ -84,25 +85,44 @@ def listings(max_pages: int = 50) -> Page:
                 raise SellerCentralError("Listings request failed")
             partial = True
             break
-        for item in data.get("items", []):
-            summ = (item.get("summaries") or [{}])[0]
-            offer = (item.get("offers") or [{}])[0]
-            fa = (item.get("fulfillmentAvailability") or [{}])[0]
-            price = (offer.get("price") or {}).get("amount")
-            issues = item.get("issues") or []
-            rows.append({
-                "sku": item.get("sku") or "", "asin": (summ.get("asin") or "").upper(),
-                "title": summ.get("itemName") or "", "status": summ.get("status") or [],
-                "condition": summ.get("conditionType") or "", "created": summ.get("createdDate") or "",
-                "price": float(price) if price not in (None, "") else None,
-                "channel": "FBM" if fa.get("fulfillmentChannelCode") == "DEFAULT" else ("FBA" if fa else ""),
-                "fbm_quantity": fa.get("quantity") if fa.get("fulfillmentChannelCode") == "DEFAULT" else None,
-                "issues": [{"severity": i.get("severity") or "", "message": i.get("message") or ""} for i in issues],
-            })
+        rows.extend(_listing_row(item) for item in data.get("items", []))
         token = (data.get("pagination") or {}).get("nextToken")
         if not token:
             break
     return Page(rows, partial)
+
+
+_LISTING_DATA = "summaries,offers,issues,fulfillmentAvailability"
+
+
+def _listing_row(item: dict) -> dict:
+    summ = (item.get("summaries") or [{}])[0]
+    offer = (item.get("offers") or [{}])[0]
+    fa = (item.get("fulfillmentAvailability") or [{}])[0]
+    price = (offer.get("price") or {}).get("amount")
+    issues = item.get("issues") or []
+    return {
+        "sku": item.get("sku") or "", "asin": (summ.get("asin") or "").upper(),
+        "title": summ.get("itemName") or "", "status": summ.get("status") or [],
+        "condition": summ.get("conditionType") or "", "created": summ.get("createdDate") or "",
+        "last_updated": summ.get("lastUpdatedDate") or "",
+        "price": float(price) if price not in (None, "") else None,
+        "channel": "FBM" if fa.get("fulfillmentChannelCode") == "DEFAULT" else ("FBA" if fa else ""),
+        "fbm_quantity": fa.get("quantity") if fa.get("fulfillmentChannelCode") == "DEFAULT" else None,
+        "issues": [{"severity": i.get("severity") or "", "message": i.get("message") or ""} for i in issues],
+    }
+
+
+def listing_item(sku: str) -> dict:
+    """One listing, fresh from Amazon (the dashboard's per-listing Recheck)."""
+    seller, mk = _ids()
+    data = spapi_client._get(f"/listings/2021-08-01/items/{seller}/{quote(sku, safe='')}",
+                             {"marketplaceIds": mk, "includedData": _LISTING_DATA})
+    if data is None:
+        raise SellerCentralError("Couldn't get that listing from Amazon")
+    row = _listing_row(data)
+    row["sku"] = row["sku"] or sku
+    return row
 
 
 def recent_orders(days: int = 30, max_pages: int = 15) -> Page:

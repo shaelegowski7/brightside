@@ -275,13 +275,25 @@ def update_buy(
 
 
 @app.get("/dashboard.json")
-def dashboard_json(refresh: bool = False, _: auth.AuthedUser = Depends(auth.require_user)):
+def dashboard_json(refresh: str = "", _: auth.AuthedUser = Depends(auth.require_user)):
     """The PWA's Dashboard tab: the Brightside Google Sheet joined to live
     Seller Central stock, listings and orders (app/business_dashboard.py).
-    Cached for 10 minutes; ?refresh=true re-reads (at most once a minute).
+    Cached for 10 minutes; ?refresh=true re-reads (at most once a minute),
+    ?refresh=listings re-reads just listings + stock (at most every 15s).
     Each source reports its own ok/error, so a sheet that isn't shared yet
     still leaves the Seller Central sections working."""
-    return business_dashboard.get_dashboard(refresh=refresh)
+    mode: bool | str = "listings" if refresh == "listings" else refresh.lower() in ("true", "1", "all")
+    return business_dashboard.get_dashboard(refresh=mode)
+
+
+@app.post("/dashboard/recheck-listing")
+def dashboard_recheck_listing(body: schemas.ListingRecheck, _: auth.AuthedUser = Depends(auth.require_user)):
+    """The Needs attention section's per-listing Recheck: asks Amazon about
+    one SKU now and returns the updated dashboard plus `recheck` (fixed or not)."""
+    try:
+        return business_dashboard.recheck_listing(body.sku)
+    except business_dashboard.seller_central.SellerCentralError as e:
+        raise HTTPException(status_code=502, detail=str(e))
 
 
 @app.get("/health")
