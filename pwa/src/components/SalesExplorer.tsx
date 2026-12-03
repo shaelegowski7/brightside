@@ -1,16 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { getSales } from "../api";
-import type { ApiError, SaleLine, SalesData } from "../types";
+import { getSales, importCosts, setCost } from "../api";
+import type { ApiError, ProductCost, SaleLine, SalesData } from "../types";
 
 // The Dashboard's Sales section: every Amazon order line since the first
 // sale (GET /sales.json, app/sales.py), filtered and grouped in the browser
 // so every control responds instantly. Dates are UK local time.
+//
+// Profit per line = sale price - Amazon fees - cost per unit x quantity.
+// Fees are Amazon's estimate at the price it sold for (the app can't read
+// actual fees); a line without one borrows that product's average. Costs
+// come from the product_costs table (imported from the buy sheet, editable
+// here). FBM postage isn't known, so FBM profit is before postage.
 
 type Period = "7d" | "30d" | "90d" | "month" | "lastmonth" | "all" | "custom";
 type Group = "day" | "week" | "month";
-type Metric = "sales" | "units" | "orders";
+type Metric = "sales" | "profit" | "units" | "orders";
 type StatusFilter = "live" | "shipped" | "open" | "cancelled" | "everything";
-type SortKey = "sales" | "units" | "orders";
+type SortKey = "sales" | "profit" | "units" | "orders";
 
 const PERIODS: [Period, string][] = [
   ["7d", "7 days"],
@@ -30,12 +36,16 @@ const gbp = (n: number) => gbpFmt.format(n);
 interface Line extends SaleLine {
   when: Date;
   title: string;
+  feeUnit: number | null;    // estimated fees per unit (own estimate, or the product's average)
+  costUnit: number | null;
+  profit: number | null;     // null: cancelled, unpriced, or no cost/fee to work it out
 }
 
 interface Bucket {
   key: string;
   start: Date;
   sales: number;
+  profit: number;
   units: number;
   orders: number;
 }
@@ -152,15 +162,36 @@ export function SalesExplorer({ onAuthLost }: { onAuthLost: () => void }) {
     };
   }, []);
 
-  const lines: Line[] = useMemo(
-    () =>
-      (data?.items ?? []).map((i) => ({
+  const lines: Line[] = useMemo(() => {
+    const items = data?.items ?? [];
+    const costs = data?.costs ?? {};
+    // Average estimated fee per unit by product + channel, for lines Amazon
+    // hasn't estimated (yet).
+    const feeSum = new Map<string, [number, number]>();
+    for (const i of items) {
+      if (i.fee === null) continue;
+      const k = `${i.asin}|${i.channel}`;
+      const [t, n] = feeSum.get(k) ?? [0, 0];
+      feeSum.set(k, [t + i.fee, n + 1]);
+    }
+    return items.map((i) => {
+      const avg = feeSum.get(`${i.asin}|${i.channel}`);
+      const feeUnit = i.fee ?? (avg ? avg[0] / avg[1] : null);
+      const costUnit = costs[i.asin]?.cost ?? null;
+      const profit =
+        i.status !== "Canceled" && i.price !== null && feeUnit !== null && costUnit !== null
+          ? i.price - (feeUnit + costUnit) * i.qty
+          : null;
+      return {
         ...i,
         when: new Date(i.date),
         title: data?.products[i.asin] ?? i.sku ?? i.asin ?? "Unknown product",
-      })),
-    [data],
-  );
+        feeUnit,
+        costUnit,
+        profit,
+      };
+    });
+  }, [data]);
   const first = lines.length ? lines[0].when : null;
   const [start, end] = periodRange(period, from, to, first);
 
@@ -195,12 +226,13 @@ export function SalesExplorer({ onAuthLost }: { onAuthLost: () => void }) {
   const buckets: Bucket[] = useMemo(() => {
     const map = new Map<string, Bucket & { ids: Set<string> }>();
     for (let d = groupStart(start, group); d < end; d = nextGroup(d, group)) {
-      map.set(keyOf(d), { key: keyOf(d), start: d, sales: 0, units: 0, orders: 0, ids: new Set() });
+      map.set(keyOf(d), { key: keyOf(d), start: d, sales: 0, profit: 0, units: 0, orders: 0, ids: new Set() });
     }
     for (const l of filtered) {
       const b = map.get(keyOf(groupStart(l.when, group)));
       if (!b) continue;
       b.sales += l.price ?? 0;
+      b.profit += l.profit ?? 0;
       b.units += l.qty;
       b.ids.add(l.order_id);
     }
@@ -217,15 +249,35 @@ export function SalesExplorer({ onAuthLost }: { onAuthLost: () => void }) {
     const fba = new Set(view.filter((l) => l.channel === "FBA").map((l) => l.order_id)).size;
     const unpriced = view.filter((l) => l.price === null).length;
     const cancelled = new Set(scoped.filter((l) => l.status === "Canceled" && inPicked(l)).map((l) => l.order_id)).size;
-    return { orders: orders.size, sales, units, fba, fbm: orders.size - fba, unpriced, cancelled };
+    const costed = view.filter((l) => l.profit !== null);
+    const profit = costed.reduce((t, l) => t + (l.profit ?? 0), 0);
+    const costedSales = costed.reduce((t, l) => t + (l.price ?? 0), 0);
+    const spend = costed.reduce((t, l) => t + (l.costUnit ?? 0) * l.qty, 0);
+    const fees = costed.reduce((t, l) => t + (l.feeUnit ?? 0) * l.qty, 0);
+    const noCost = new Set(
+      view.filter((l) => l.costUnit === null && l.status !== "Canceled" && l.price !== null).map((l) => l.asin),
+    ).size;
+    return { orders: orders.size, sales, units, fba, fbm: orders.size - fba, unpriced, cancelled, profit, costedSales,
+      spend, fees, noCost, costedLines: costed.length };
   }, [view, scoped, picked, group]);
 
   const products = useMemo(() => {
-    const map = new Map<string, { asin: string; title: string; units: number; sales: number; ids: Set<string>; fba: number; fbm: number }>();
+    const map = new Map<string, { asin: string; title: string; units: number; sales: number; ids: Set<string>; fba: number;
+      fbm: number; profit: number; spend: number; fees: number; feeUnits: number; costed: boolean }>();
     for (const l of view) {
-      const p = map.get(l.asin) ?? { asin: l.asin, title: l.title, units: 0, sales: 0, ids: new Set<string>(), fba: 0, fbm: 0 };
+      const p = map.get(l.asin) ?? { asin: l.asin, title: l.title, units: 0, sales: 0, ids: new Set<string>(), fba: 0, fbm: 0,
+        profit: 0, spend: 0, fees: 0, feeUnits: 0, costed: false };
       p.units += l.qty;
       p.sales += l.price ?? 0;
+      if (l.profit !== null) {
+        p.profit += l.profit;
+        p.spend += (l.costUnit ?? 0) * l.qty;
+        p.costed = true;
+      }
+      if (l.feeUnit !== null && l.status !== "Canceled") {
+        p.fees += l.feeUnit * l.qty;
+        p.feeUnits += l.qty;
+      }
       p.ids.add(l.order_id);
       if (l.channel === "FBA") p.fba += l.qty;
       else p.fbm += l.qty;
@@ -236,11 +288,14 @@ export function SalesExplorer({ onAuthLost }: { onAuthLost: () => void }) {
   }, [view, sortKey]);
 
   const orders = useMemo(() => {
-    const map = new Map<string, { id: string; when: Date; lines: Line[]; total: number; shipping: number; channel: string; status: string }>();
+    const map = new Map<string, { id: string; when: Date; lines: Line[]; total: number; shipping: number; channel: string;
+      status: string; profit: number | null }>();
     for (const l of view) {
-      const o = map.get(l.order_id) ?? { id: l.order_id, when: l.when, lines: [], total: 0, shipping: 0, channel: l.channel ?? "", status: l.status ?? "" };
+      const o = map.get(l.order_id) ?? { id: l.order_id, when: l.when, lines: [], total: 0, shipping: 0, channel: l.channel ?? "",
+        status: l.status ?? "", profit: 0 };
       o.lines.push(l);
       o.total += l.price ?? 0;
+      o.profit = o.profit === null || l.profit === null ? null : o.profit + l.profit;
       o.shipping += l.shipping ?? 0;
       map.set(l.order_id, o);
     }
@@ -248,9 +303,12 @@ export function SalesExplorer({ onAuthLost }: { onAuthLost: () => void }) {
   }, [view]);
 
   function downloadCsv() {
-    const head = ["date", "order_id", "status", "channel", "sku", "asin", "product", "qty", "item_price", "shipping", "promotion"];
+    const head = ["date", "order_id", "status", "channel", "sku", "asin", "product", "qty", "item_price", "shipping", "promotion",
+      "est_fees_per_unit", "cost_per_unit", "profit"];
+    const r2 = (n: number | null) => (n === null ? null : Math.round(n * 100) / 100);
     const body = view.map((l) =>
-      [l.when.toISOString(), l.order_id, l.status, l.channel, l.sku, l.asin, l.title, l.qty, l.price, l.shipping, l.promo]
+      [l.when.toISOString(), l.order_id, l.status, l.channel, l.sku, l.asin, l.title, l.qty, l.price, l.shipping, l.promo,
+        r2(l.feeUnit), l.costUnit, r2(l.profit)]
         .map(csvCell)
         .join(","),
     );
@@ -260,6 +318,41 @@ export function SalesExplorer({ onAuthLost }: { onAuthLost: () => void }) {
     a.download = `brightside-sales-${keyOf(start)}-to-${keyOf(new Date(end.getTime() - DAY))}.csv`;
     a.click();
     URL.revokeObjectURL(a.href);
+  }
+
+  const [costError, setCostError] = useState<string | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importText, setImportText] = useState("");
+  const [importNote, setImportNote] = useState<string | null>(null);
+
+  function applyCosts(costs: Record<string, ProductCost>) {
+    setData((d) => (d ? { ...d, costs } : d));
+  }
+
+  function saveCost(asinToSet: string, cost: number | null): Promise<void> {
+    setCostError(null);
+    return setCost(asinToSet, cost)
+      .then((r) => applyCosts(r.costs))
+      .catch((err: unknown) => {
+        if ((err as ApiError).status === 401) onAuthLost();
+        else setCostError((err as ApiError).message ?? "Couldn't save that cost");
+        throw err;
+      });
+  }
+
+  function runImport() {
+    setImportNote(null);
+    setCostError(null);
+    importCosts(importText)
+      .then((r) => {
+        applyCosts(r.costs);
+        setImportNote(`Imported ${r.imported} cost${r.imported === 1 ? "" : "s"}${r.skipped ? ` (${r.skipped} lines skipped)` : ""}.`);
+        setImportText("");
+      })
+      .catch((err: unknown) => {
+        if ((err as ApiError).status === 401) onAuthLost();
+        else setCostError((err as ApiError).message ?? "Couldn't import those costs");
+      });
   }
 
   if (error && !data) {
@@ -283,8 +376,13 @@ export function SalesExplorer({ onAuthLost }: { onAuthLost: () => void }) {
   }
 
   const max = Math.max(0, ...buckets.map((b) => b[metric]));
-  const fmt = (b: Bucket | { sales: number; units: number; orders: number }) =>
-    `${b.orders} order${b.orders === 1 ? "" : "s"} · ${b.units} unit${b.units === 1 ? "" : "s"} · ${gbp(b.sales)}`;
+  const min = Math.min(0, ...buckets.map((b) => b[metric]));
+  const range = max - min;
+  const hasCosts = Object.keys(data.costs ?? {}).length > 0;
+  const fmt = (b: Bucket) =>
+    `${b.orders} order${b.orders === 1 ? "" : "s"} · ${b.units} unit${b.units === 1 ? "" : "s"} · ${gbp(b.sales)}` +
+    (hasCosts ? ` · ${gbp(b.profit)} profit` : "");
+  const pctOf = (a: number, b: number) => (b ? `${Math.round((a / b) * 100)}%` : "—");
   const focus = buckets.find((b) => b.key === (hovered ?? picked));
   const metricValue = (n: number) => (metric === "sales" ? gbp(n) : String(Math.round(n)));
   const labelIdx = buckets.length > 2 ? [0, Math.floor(buckets.length / 2), buckets.length - 1] : buckets.map((_, i) => i);
@@ -377,6 +475,20 @@ export function SalesExplorer({ onAuthLost }: { onAuthLost: () => void }) {
           <div className="kpi-sub">{kpi.orders ? `${gbp(kpi.sales / kpi.orders)} per order` : "—"}</div>
         </div>
         <div className="kpi">
+          <div className="kpi-label">Profit (est.)</div>
+          <div className={`kpi-value ${kpi.profit < 0 ? "tone-bad" : ""}`}>{kpi.costedLines ? gbp(kpi.profit) : "—"}</div>
+          <div className="kpi-sub">
+            {kpi.costedLines
+              ? `${pctOf(kpi.profit, kpi.costedSales)} margin · ${pctOf(kpi.profit, kpi.spend)} ROI · ${gbp(kpi.fees)} fees`
+              : "Add costs below to see profit"}
+            {kpi.noCost > 0 && kpi.costedLines > 0 && (
+              <div className="tone-bad">
+                {kpi.noCost} product{kpi.noCost === 1 ? "" : "s"} without a cost left out
+              </div>
+            )}
+          </div>
+        </div>
+        <div className="kpi">
           <div className="kpi-label">Orders</div>
           <div className="kpi-value">{kpi.orders}</div>
           <div className="kpi-sub">
@@ -396,9 +508,9 @@ export function SalesExplorer({ onAuthLost }: { onAuthLost: () => void }) {
       </div>
 
       <div className="metric-toggle" role="group" aria-label="Chart shows">
-        {(["sales", "units", "orders"] as Metric[]).map((m) => (
+        {(["sales", "profit", "units", "orders"] as Metric[]).map((m) => (
           <button key={m} type="button" className={metric === m ? "active" : ""} onClick={() => setMetric(m)}>
-            {m === "sales" ? "£ Sales" : m === "units" ? "Units" : "Orders"}
+            {m === "sales" ? "£ Sales" : m === "profit" ? "£ Profit" : m === "units" ? "Units" : "Orders"}
           </button>
         ))}
       </div>
@@ -413,7 +525,10 @@ export function SalesExplorer({ onAuthLost }: { onAuthLost: () => void }) {
         )}
       </div>
       <div className="sales-chart" onMouseLeave={() => setHovered(null)}>
-        <div className="sales-ymax muted small">{max > 0 ? metricValue(max) : ""}</div>
+        <div className="sales-ymax muted small">
+          {max > 0 ? metricValue(max) : ""}
+          {min < 0 ? ` (lowest ${metricValue(min)})` : ""}
+        </div>
         <div className="sbars">
           {buckets.map((b) => (
             <button
@@ -426,7 +541,10 @@ export function SalesExplorer({ onAuthLost }: { onAuthLost: () => void }) {
               onClick={() => { setPicked(picked === b.key ? null : b.key); setOrdersShown(25); }}
               aria-label={`${bucketLabel(b.start, group)}: ${fmt(b)}`}
             >
-              <span className="sbar-fill" style={{ height: max > 0 ? `${Math.max(b[metric] > 0 ? 2 : 0, (b[metric] / max) * 100)}%` : 0 }} />
+              <span
+                className={`sbar-fill ${b[metric] < 0 ? "is-neg" : ""}`}
+                style={{ height: range > 0 ? `${Math.max(b[metric] !== 0 ? 2 : 0, (Math.abs(b[metric]) / range) * 100)}%` : 0 }}
+              />
             </button>
           ))}
         </div>
@@ -460,6 +578,14 @@ export function SalesExplorer({ onAuthLost }: { onAuthLost: () => void }) {
                   </th>
                 ))}
                 <th className="num">Avg price</th>
+                <th className="num" title="What one unit cost you. Click to change.">Cost / unit</th>
+                <th className="num" title="Amazon's fee estimate per unit at the price it sold for, VAT included">Fees / unit</th>
+                <th className="num">
+                  <button type="button" className={`th-sort ${sortKey === "profit" ? "active" : ""}`} onClick={() => setSortKey("profit")}>
+                    Profit{sortKey === "profit" ? " ▼" : ""}
+                  </button>
+                </th>
+                <th className="num">ROI</th>
               </tr>
             </thead>
             <tbody>
@@ -482,6 +608,12 @@ export function SalesExplorer({ onAuthLost }: { onAuthLost: () => void }) {
                   <td className="num">{p.orders}</td>
                   <td className="num">{gbp(p.sales)}</td>
                   <td className="num">{p.units ? gbp(p.sales / p.units) : "—"}</td>
+                  <td className="num">
+                    <CostCell asin={p.asin} cost={data.costs?.[p.asin]} onSave={saveCost} />
+                  </td>
+                  <td className="num">{p.feeUnits ? gbp(p.fees / p.feeUnits) : "—"}</td>
+                  <td className={`num ${p.costed && p.profit < 0 ? "tone-bad" : ""}`}>{p.costed ? gbp(p.profit) : "—"}</td>
+                  <td className="num">{p.costed && p.spend ? pctOf(p.profit, p.spend) : "—"}</td>
                 </tr>
               ))}
             </tbody>
@@ -489,6 +621,31 @@ export function SalesExplorer({ onAuthLost }: { onAuthLost: () => void }) {
           {products.length > 50 && <p className="muted small">Top 50 of {products.length} shown; download the CSV for all.</p>}
         </div>
       )}
+
+      <div className="costs-panel">
+        <span className="muted small">
+          {Object.keys(data.costs ?? {}).length} products have a cost.{" "}
+          {kpi.noCost > 0 ? `${kpi.noCost} sold in this view don't. ` : ""}
+          Costs are per unit, including shipping in and prep.
+        </span>
+        <button type="button" className="link-btn" onClick={() => setImportOpen(!importOpen)}>
+          {importOpen ? "Close" : "Import costs"}
+        </button>
+        {costError && <p className="attention-error">{costError}</p>}
+        {importNote && <p className="attention-fixed">{importNote}</p>}
+        {importOpen && (
+          <div className="costs-import">
+            <p className="small muted">
+              Paste the buy sheet's <strong>Stock &amp; Sales</strong> tab (select all, copy), or lines of{" "}
+              <code>ASIN, cost</code>. Where a product was bought at different prices, the cost is averaged over units bought.
+            </p>
+            <textarea value={importText} onChange={(e) => setImportText(e.target.value)} rows={6} placeholder={"B0FPXG2R7J, 11.88\nB08MVWB4SC, 10.55"} />
+            <button type="button" className="btn-secondary" onClick={runImport} disabled={!importText.trim()}>
+              Import
+            </button>
+          </div>
+        )}
+      </div>
 
       <div className="sales-sub">
         <h3>Orders</h3>
@@ -528,6 +685,9 @@ export function SalesExplorer({ onAuthLost }: { onAuthLost: () => void }) {
                   <td className="num">
                     {gbp(o.total)}
                     {o.shipping > 0 && <div className="muted small">+{gbp(o.shipping)} post</div>}
+                    {o.profit !== null && o.status !== "Canceled" && (
+                      <div className={`small ${o.profit < 0 ? "tone-bad" : "tone-good"}`}>{gbp(o.profit)} profit</div>
+                    )}
                   </td>
                   <td>
                     <span className={`status-pill ${o.status === "Canceled" ? "is-bad" : OPEN_STATUSES.has(o.status) ? "is-open" : ""}`}>
@@ -547,5 +707,69 @@ export function SalesExplorer({ onAuthLost }: { onAuthLost: () => void }) {
         </div>
       )}
     </section>
+  );
+}
+
+function CostCell({
+  asin,
+  cost,
+  onSave,
+}: {
+  asin: string;
+  cost: ProductCost | undefined;
+  onSave: (asin: string, cost: number | null) => Promise<void>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  if (!editing) {
+    return (
+      <button
+        type="button"
+        className={`cost-btn ${cost ? "" : "is-missing"}`}
+        title={cost ? `${cost.source === "import" ? "Imported" : "Set"}${cost.updated_by ? ` by ${cost.updated_by.split("@")[0]}` : ""}. Click to change.` : "Add this product's cost per unit"}
+        onClick={() => {
+          setValue(cost ? cost.cost.toFixed(2) : "");
+          setEditing(true);
+        }}
+      >
+        {cost ? gbp(cost.cost) : "Add cost"}
+      </button>
+    );
+  }
+  function save() {
+    const t = value.replace(/[£,\s]/g, "");
+    const n = t === "" ? null : parseFloat(t);
+    if (n !== null && (!Number.isFinite(n) || n < 0)) return;
+    setSaving(true);
+    onSave(asin, n)
+      .then(() => setEditing(false))
+      .catch(() => undefined)
+      .finally(() => setSaving(false));
+  }
+  return (
+    <form
+      className="cost-edit"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save();
+      }}
+    >
+      <input
+        autoFocus
+        inputMode="decimal"
+        value={value}
+        disabled={saving}
+        aria-label="Cost per unit in pounds"
+        onChange={(e) => setValue(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") setEditing(false);
+        }}
+      />
+      <button type="submit" className="link-btn" disabled={saving}>
+        {saving ? "…" : "Save"}
+      </button>
+    </form>
   );
 }

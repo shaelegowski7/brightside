@@ -500,3 +500,23 @@ class SalesItem(Base):
     promo_discount = Column(Integer, nullable=True)    # pence, item + shipping promotions as reported
     is_business = Column(Boolean, nullable=True)
     synced_at = Column(DateTime(timezone=True), default=utcnow)
+    # Amazon's fee estimate per unit at this line's unit price (getMyFees-
+    # Estimate, ex VAT): the app has no Finances API access for real fees.
+    est_referral_fee = Column(Integer, nullable=True)   # pence
+    est_fba_fee = Column(Integer, nullable=True)        # pence; only applies to FBA lines
+    fees_checked_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class ProductCost(Base):
+    """What one unit of a product cost us (buy price + inbound shipping +
+    prep, as the buy sheet's "Cost per unit"), for profit on the Dashboard's
+    Sales section. Set in the app, by hand or by importing the sheet. Kept
+    only in the database: the code repository is public."""
+
+    __tablename__ = "product_costs"
+
+    asin = Column(String, primary_key=True)
+    cost = Column(Integer, nullable=False)          # pence per unit
+    source = Column(String, nullable=True)          # 'import' | 'manual'
+    updated_by = Column(String, nullable=True)      # user email
+    updated_at = Column(DateTime(timezone=True), default=utcnow)

@@ -1480,3 +1480,93 @@ a {
   background: var(--amber-bg);
   color: var(--amber);
 }
+
+/* Sales explorer: profit and costs */
+.sales-kpis {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+@media (max-width: 760px) {
+  .sales-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.sbar-fill.is-neg {
+  background: var(--red);
+}
+
+.cost-btn {
+  background: none;
+  border: none;
+  border-bottom: 1px dashed var(--border);
+  padding: 0;
+  font: inherit;
+  color: var(--text);
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.cost-btn.is-missing {
+  color: var(--accent);
+  font-weight: 600;
+  border-bottom: none;
+}
+
+.cost-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cost-edit input {
+  width: 76px;
+  font: inherit;
+  font-size: 14px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--accent);
+  background: var(--bg);
+  color: var(--text);
+  text-align: right;
+}
+
+.costs-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin-top: 10px;
+}
+
+.costs-panel .attention-error,
+.costs-panel .attention-fixed {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.costs-import {
+  flex-basis: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.costs-import p {
+  margin: 0;
+}
+
+.costs-import textarea {
+  width: 100%;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 13px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+}
+
+.costs-import .btn-secondary {
+  align-self: flex-start;
+}

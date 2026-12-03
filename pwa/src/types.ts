@@ -260,11 +260,20 @@ export interface SaleLine {
   shipping: number | null;
   promo: number | null;
   business: boolean;
+  fee: number | null;   // estimated Amazon fees per unit, VAT included where we can't reclaim it
+}
+
+export interface ProductCost {
+  cost: number;   // pounds per unit
+  source: string | null;
+  updated_by: string | null;
+  updated_at: string | null;
 }
 
 export interface SalesData {
   items: SaleLine[];
   products: Record<string, string>;
+  costs: Record<string, ProductCost>;
   syncing: boolean;
   synced_at: string | null;
   error: string | null;

@@ -103,3 +103,12 @@ class AttentionDismiss(BaseModel):
 
 class AttentionRestore(BaseModel):
     id: int
+
+
+class CostSet(BaseModel):
+    asin: str
+    cost: float | None = None   # pounds per unit; None removes it
+
+
+class CostImport(BaseModel):
+    text: str   # the sheet's Stock & Sales tab as CSV, or lines of "ASIN, cost"

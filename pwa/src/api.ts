@@ -1,6 +1,6 @@
 import { supabase } from "./supabaseClient";
 import type {
-  ApiError, BuyCreate, BuysResponse, CrawlStatus, DashAttentionKind, DashboardData, DashDismissal, DashPrices, DealItem, SalesData,
+  ApiError, BuyCreate, BuysResponse, CrawlStatus, DashAttentionKind, DashboardData, DashDismissal, DashPrices, DealItem, ProductCost, SalesData,
   DealItemStatus, ScanResponse,
 } from "./types";
 
@@ -85,6 +85,16 @@ export function getPrices(refresh = false): Promise<DashPrices> {
 // the background and `syncing` says one is running.
 export function getSales(refresh = false): Promise<SalesData> {
   return _jsonFetch<SalesData>(`/sales.json${refresh ? "?refresh=true" : ""}`);
+}
+
+// Cost per unit for profit (app/sales.py). null removes a cost.
+export function setCost(asin: string, cost: number | null): Promise<{ costs: Record<string, ProductCost> }> {
+  return _jsonFetch("/sales/costs", { method: "POST", body: JSON.stringify({ asin, cost }) });
+}
+
+// Pasted text: the buy sheet's Stock & Sales tab as CSV, or "ASIN, cost" lines.
+export function importCosts(text: string): Promise<{ imported: number; skipped: number; costs: Record<string, ProductCost> }> {
+  return _jsonFetch("/sales/costs/import", { method: "POST", body: JSON.stringify({ text }) });
 }
 
 // Asks Amazon about one listing now; the reply is the whole updated
