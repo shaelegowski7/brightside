@@ -20,6 +20,7 @@ from __future__ import annotations
 import csv
 import gzip
 import io
+import re
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -27,7 +28,8 @@ from datetime import datetime, timedelta, timezone
 import requests
 from sqlalchemy.orm import Session
 
-from . import models, seller_central, spapi_client
+from . import google_sheet, models, seller_central, spapi_client
+from .config import get_config
 from .database import SessionLocal
 from .models import utcnow
 
@@ -179,6 +181,7 @@ def _run_sync() -> None:
     db = SessionLocal()
     try:
         sync(db)
+        estimate_fees(db)
         with _lock:
             _state.update(at=time.time(), error=None)
     except Exception as e:   # background thread: report, never crash the server
@@ -218,6 +221,7 @@ def list_sales(db: Session) -> dict:
     """Every order line, oldest first, plus product titles by ASIN (sent
     once rather than on every line). Money in pounds."""
     rows = db.query(models.SalesItem).order_by(models.SalesItem.purchase_date).all()
+    vat_mult = 1.0 if get_config().get("vat_registered") else 1.2
     products: dict[str, str] = {}
     items = []
     for r in rows:
@@ -237,5 +241,134 @@ def list_sales(db: Session) -> dict:
             "shipping": r.shipping_price / 100 if r.shipping_price is not None else None,
             "promo": r.promo_discount / 100 if r.promo_discount is not None else None,
             "business": bool(r.is_business),
+            # Estimated Amazon fees per unit (referral, plus FBA for FBA
+            # lines), with VAT added when we can't reclaim it. None: not
+            # estimated yet or Amazon couldn't estimate it.
+            "fee": _fee_per_unit(r, vat_mult),
         })
-    return {"items": items, "products": products}
+    return {"items": items, "products": products, "costs": list_costs(db)}
+
+
+# ---- Fee estimates (no Finances API access, so real fees can't be read) ----
+
+FEE_GAP_SECONDS = 1.1        # getMyFeesEstimateForASIN: 1 request/second
+FEE_RETRY_HOURS = 24         # an ASIN Amazon couldn't estimate is retried daily
+
+
+def _fee_per_unit(r: models.SalesItem, vat_mult: float) -> float | None:
+    if r.est_referral_fee is None:
+        return None
+    pence = r.est_referral_fee + ((r.est_fba_fee or 0) if r.channel == "FBA" else 0)
+    return round(pence * vat_mult / 100, 2)
+
+
+def estimate_fees(db: Session, *, sleep=time.sleep) -> int:
+    """Fills est_referral_fee / est_fba_fee on lines that have a price and no
+    estimate yet: one Amazon call per ASIN + price band (spapi_client caches
+    by the nearest pound), shared by every line in that group."""
+    retry_before = utcnow() - timedelta(hours=FEE_RETRY_HOURS)
+    lines = [
+        r for r in db.query(models.SalesItem).filter(models.SalesItem.est_referral_fee.is_(None))
+        if r.item_price and r.quantity > 0 and r.asin and r.order_status != "Canceled"
+        and (r.fees_checked_at is None or _aware(r.fees_checked_at) < retry_before)
+    ]
+    groups: dict[tuple[str, int], list[models.SalesItem]] = {}
+    for r in lines:
+        unit = round(r.item_price / r.quantity)
+        groups.setdefault((r.asin, unit), []).append(r)
+    done = 0
+    for n, ((asin, unit), members) in enumerate(groups.items()):
+        if n:
+            sleep(FEE_GAP_SECONDS)
+        est = spapi_client.get_fees_estimate(db, asin, unit)
+        now = utcnow()
+        for r in members:
+            r.fees_checked_at = now
+            if est is not None:
+                r.est_referral_fee, r.est_fba_fee = est.referral_fee_pence, est.fba_fulfilment_fee_pence
+                done += 1
+        db.commit()
+    return done
+
+
+def _aware(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+# ---- Product costs (cost per unit, for profit) ----
+
+_ASIN = re.compile(r"^(B0[A-Z0-9]{8}|\d{9}[\dX])$")
+
+
+def list_costs(db: Session) -> dict[str, dict]:
+    return {c.asin: {"cost": c.cost / 100, "source": c.source, "updated_by": c.updated_by,
+                     "updated_at": c.updated_at.isoformat() if c.updated_at else None}
+            for c in db.query(models.ProductCost)}
+
+
+def set_cost(db: Session, asin: str, cost_pence: int | None, *, user_email: str, source: str = "manual") -> None:
+    """Sets one product's cost per unit; None removes it."""
+    asin = (asin or "").strip().upper()
+    if not _ASIN.match(asin):
+        raise ValueError("That doesn't look like an ASIN")
+    if cost_pence is not None and cost_pence < 0:
+        raise ValueError("A cost can't be negative")
+    row = db.get(models.ProductCost, asin)
+    if cost_pence is None:
+        if row is not None:
+            db.delete(row)
+    else:
+        if row is None:
+            row = models.ProductCost(asin=asin)
+            db.add(row)
+        row.cost, row.source, row.updated_by, row.updated_at = cost_pence, source, user_email, utcnow()
+    db.commit()
+
+
+def parse_costs(text: str) -> tuple[dict[str, int], int]:
+    """Costs from pasted text. Either the buy sheet's Stock & Sales tab as
+    CSV (cost per unit averaged over units bought, per ASIN) or simple lines
+    of ASIN and cost ("B0FPXG2R7J, 11.88" / tab-separated / with £).
+    Returns ({asin: pence}, lines skipped)."""
+    text = (text or "").strip()
+    if not text:
+        return {}, 0
+    first = text.splitlines()[0]
+    delim = "\t" if first.count("\t") > first.count(",") else ","
+    rows = list(csv.reader(io.StringIO(text), delimiter=delim))
+    try:
+        buys = google_sheet.parse_stock(rows)
+    except google_sheet.SheetError:
+        buys = None
+    if buys is not None:
+        units: dict[str, float] = {}
+        spend: dict[str, float] = {}
+        skipped = 0
+        for b in buys:
+            if not b.asin or not b.units_bought or b.cost_per_unit is None:
+                skipped += 1
+                continue
+            units[b.asin] = units.get(b.asin, 0) + b.units_bought
+            spend[b.asin] = spend.get(b.asin, 0) + b.units_bought * b.cost_per_unit
+        return {a: round(spend[a] / units[a] * 100) for a in units if _ASIN.match(a)}, skipped
+    out, skipped = {}, 0
+    for line in text.splitlines():
+        cells = [c.strip().strip('"') for c in re.split(r"[\t,;]", line)]
+        asin = next((c.upper() for c in cells if _ASIN.match(c.upper())), None)
+        cost = None
+        if asin is not None:
+            after = cells[[c.upper() for c in cells].index(asin) + 1:]
+            cost = next((google_sheet.num(c) for c in after if google_sheet.num(c) is not None), None)
+        if asin is None or cost is None or cost < 0:
+            if any(cells):
+                skipped += 1
+            continue
+        out[asin] = round(cost * 100)
+    return out, skipped
+
+
+def import_costs(db: Session, text: str, *, user_email: str) -> dict:
+    costs, skipped = parse_costs(text)
+    for asin, pence in costs.items():
+        set_cost(db, asin, pence, user_email=user_email, source="import")
+    return {"imported": len(costs), "skipped": skipped}

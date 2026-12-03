@@ -298,6 +298,30 @@ def sales_json(refresh: bool = False, db: Session = Depends(get_db), _: auth.Aut
     return {**sales.list_sales(db), **status}
 
 
+@app.post("/sales/costs")
+def sales_set_cost(
+    body: schemas.CostSet, db: Session = Depends(get_db), user: auth.AuthedUser = Depends(auth.require_user)
+):
+    """Sets (or with cost=null removes) one product's cost per unit."""
+    try:
+        sales.set_cost(db, body.asin, None if body.cost is None else round(body.cost * 100), user_email=user.email)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    return {"costs": sales.list_costs(db)}
+
+
+@app.post("/sales/costs/import")
+def sales_import_costs(
+    body: schemas.CostImport, db: Session = Depends(get_db), user: auth.AuthedUser = Depends(auth.require_user)
+):
+    """Costs from pasted text: the buy sheet's Stock & Sales tab as CSV, or
+    lines of ASIN and cost per unit."""
+    result = sales.import_costs(db, body.text, user_email=user.email)
+    if not result["imported"]:
+        raise HTTPException(status_code=422, detail="No ASIN + cost pairs found in that text")
+    return {**result, "costs": sales.list_costs(db)}
+
+
 @app.get("/dashboard/prices.json")
 def dashboard_prices(refresh: bool = False, _: auth.AuthedUser = Depends(auth.require_user)):
     """Lowest FBA / FBM prices from other sellers for every product on the
