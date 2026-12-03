@@ -10,7 +10,7 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from . import attention, auth, business_dashboard, buy_list, crawl_runner, dashboard, models, monitoring, purchases, scan, schemas
+from . import attention, auth, business_dashboard, buy_list, sales, crawl_runner, dashboard, models, monitoring, purchases, scan, schemas
 from .config import get_config, get_settings
 from .database import engine, get_db
 from .decision.engine import DecisionConfig
@@ -286,6 +286,16 @@ def dashboard_json(
     still leaves the Seller Central sections working."""
     mode: bool | str = "listings" if refresh == "listings" else refresh.lower() in ("true", "1", "all")
     return {**business_dashboard.get_dashboard(refresh=mode), "dismissed": attention.list_dismissals(db)}
+
+
+@app.get("/sales.json")
+def sales_json(refresh: bool = False, db: Session = Depends(get_db), _: auth.AuthedUser = Depends(auth.require_user)):
+    """Every Amazon order line since the account's first sale, for the
+    Dashboard's sales explorer (app/sales.py). Kept in the database and
+    synced from Amazon's orders report in the background at most every 30
+    minutes (?refresh=true: every 2); `syncing` is true while that runs."""
+    status = sales.ensure_fresh(refresh=refresh)
+    return {**sales.list_sales(db), **status}
 
 
 @app.get("/dashboard/prices.json")

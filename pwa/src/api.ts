@@ -1,6 +1,6 @@
 import { supabase } from "./supabaseClient";
 import type {
-  ApiError, BuyCreate, BuysResponse, CrawlStatus, DashAttentionKind, DashboardData, DashDismissal, DashPrices, DealItem,
+  ApiError, BuyCreate, BuysResponse, CrawlStatus, DashAttentionKind, DashboardData, DashDismissal, DashPrices, DealItem, SalesData,
   DealItemStatus, ScanResponse,
 } from "./types";
 
@@ -79,6 +79,12 @@ async function _jsonFetch<T>(path: string, init?: RequestInit): Promise<T> {
 // the background (about 90 seconds); `updating` says one is running.
 export function getPrices(refresh = false): Promise<DashPrices> {
   return _jsonFetch<DashPrices>(`/dashboard/prices.json${refresh ? "?refresh=true" : ""}`);
+}
+
+// Every order line for the sales explorer; the server syncs from Amazon in
+// the background and `syncing` says one is running.
+export function getSales(refresh = false): Promise<SalesData> {
+  return _jsonFetch<SalesData>(`/sales.json${refresh ? "?refresh=true" : ""}`);
 }
 
 // Asks Amazon about one listing now; the reply is the whole updated

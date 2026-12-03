@@ -1254,3 +1254,229 @@ a {
   color: var(--amber);
   font-weight: 600;
 }
+
+/* Sales explorer (components/SalesExplorer.tsx) */
+.period-chips {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding-bottom: 4px;
+  margin-bottom: 10px;
+}
+
+.period-chips .stage {
+  min-width: 0;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.period-chips .stage.active {
+  background: var(--accent);
+  color: var(--accent-text);
+  box-shadow: none;
+}
+
+.sales-dates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.sales-dates label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+
+.sales-dates input,
+.sales-filters select,
+.sales-filters input {
+  font: inherit;
+  font-size: 14px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+}
+
+.sales-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.sales-filters input[type="search"] {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.active-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.chip.chip-x {
+  border: none;
+  cursor: pointer;
+  font-size: 12.5px;
+  padding: 4px 10px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.sales-kpis {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-bottom: 14px;
+}
+
+@media (max-width: 600px) {
+  .sales-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.metric-toggle {
+  display: inline-flex;
+  gap: 4px;
+  background: var(--chip-bg);
+  border-radius: 999px;
+  padding: 3px;
+  margin-bottom: 8px;
+}
+
+.metric-toggle button {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 999px;
+}
+
+.metric-toggle button.active {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.sales-chart-info {
+  min-height: 20px;
+  margin-bottom: 6px;
+}
+
+.sales-chart {
+  position: relative;
+  padding-top: 16px;
+}
+
+.sales-ymax {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+.sbars {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  height: 180px;
+  border-bottom: 1px solid var(--border);
+}
+
+.sbar {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: flex-end;
+  padding: 0;
+  border: none;
+  background: transparent;
+  border-radius: 3px 3px 0 0;
+  cursor: pointer;
+}
+
+.sbar:hover,
+.sbar:focus-visible {
+  background: var(--chip-bg);
+  outline: none;
+}
+
+.sbar-fill {
+  display: block;
+  width: 100%;
+  background: var(--accent);
+  border-radius: 3px 3px 0 0;
+  transition: height 0.15s ease;
+}
+
+.sbar.is-dim .sbar-fill {
+  opacity: 0.3;
+}
+
+.sbar.is-picked .sbar-fill {
+  background: var(--green);
+}
+
+.sales-axis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 4px;
+}
+
+.sales-sub {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  margin: 20px 0 8px;
+}
+
+.sales-sub h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.th-sort {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+
+.th-sort.active {
+  color: var(--text);
+}
+
+.product-filter {
+  text-align: left;
+  padding: 0;
+  font-weight: 600;
+  font-size: 14px;
+  line-height: 1.35;
+}
+
+.status-pill.is-bad {
+  background: var(--red-bg);
+  color: var(--red);
+}
+
+.status-pill.is-open {
+  background: var(--amber-bg);
+  color: var(--amber);
+}

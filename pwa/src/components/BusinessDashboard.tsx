@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { dismissAttention, getDashboard, getPrices, recheckListing, restoreAttention } from "../api";
+import { SalesExplorer } from "./SalesExplorer";
 import type {
   ApiError, DashAttentionKind, DashBuy, DashboardData, DashDismissal, DashPrice, DashPrices, DashStockRow,
 } from "../types";
@@ -197,7 +198,7 @@ export function BusinessDashboard({ onAuthLost }: { onAuthLost: () => void }) {
       {data.stock && (
         <StockTable rows={data.stock} hasSheet={!!data.sheet} prices={prices} onRefreshPrices={() => loadPrices(true)} />
       )}
-      {data.orders && <Orders orders={data.orders} />}
+      <SalesExplorer onAuthLost={onAuthLost} />
       {data.sheet && data.sheet.monthly.length > 0 && <Monthly rows={data.sheet.monthly} />}
       {data.sheet && data.sheet.suppliers.length > 0 && <Suppliers rows={data.sheet.suppliers} />}
     </div>
@@ -793,51 +794,6 @@ function PriceCells({ row, price, loading }: { row: DashStockRow; price: DashPri
         {offers(price?.fbm_offers)}
       </td>
     </>
-  );
-}
-
-function shortDate(iso: string): string {
-  return new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
-}
-
-function Orders({ orders }: { orders: NonNullable<DashboardData["orders"]> }) {
-  const max = Math.max(1, ...orders.per_day.map((d) => d.revenue));
-  return (
-    <section className="card dash-section">
-      <h2>Orders, last {orders.days} days</h2>
-      <div className="order-stats">
-        <span>
-          <strong>{whole(orders.orders)}</strong> orders
-        </span>
-        <span>
-          <strong>{gbp(orders.revenue)}</strong> sales
-        </span>
-        <span>
-          <strong>{whole(orders.items)}</strong> items
-        </span>
-        <span>
-          {orders.fba} FBA · {orders.fbm} FBM
-        </span>
-        {orders.to_ship > 0 && <span className="tone-bad">{orders.to_ship} FBM waiting to ship</span>}
-      </div>
-      <div className="bar-chart" role="img" aria-label={`Sales per day, peak ${gbp(max)}`}>
-        <div className="bars">
-          {orders.per_day.map((d) => (
-            <div
-              key={d.date}
-              className="bar"
-              style={{ height: `${Math.max((d.revenue / max) * 100, d.revenue > 0 ? 2 : 0)}%` }}
-              title={`${shortDate(d.date)}: ${d.orders} orders, ${gbp(d.revenue)}`}
-            />
-          ))}
-        </div>
-        <div className="bar-axis">
-          <span>{shortDate(orders.per_day[0]?.date ?? "")}</span>
-          <span className="muted small">peak day {gbp(max)}</span>
-          <span>{shortDate(orders.per_day[orders.per_day.length - 1]?.date ?? "")}</span>
-        </div>
-      </div>
-    </section>
   );
 }
 
