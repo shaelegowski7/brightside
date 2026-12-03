@@ -61,6 +61,7 @@ export interface DealItem {
   status_changed_at: string | null;
   status_changed_by: string | null;
   amazon_url: string | null;
+  selleramp_url: string | null;
 }
 
 export interface BuysResponse {

@@ -168,4 +168,5 @@ def to_dict(r: models.DealItem) -> dict:
         "status_changed_at": r.status_changed_at.isoformat() if r.status_changed_at else None,
         "status_changed_by": r.status_changed_by,
         "amazon_url": f"https://www.amazon.co.uk/dp/{r.asin}" if r.asin else None,
+        "selleramp_url": f"https://sas.selleramp.com/sas/lookup?search_term={r.asin}&asin={r.asin}" if r.asin else None,
     }
