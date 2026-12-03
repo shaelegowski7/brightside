@@ -44,7 +44,7 @@ export function CrawlPanel({ onAuthLost, onFinished }: CrawlPanelProps) {
     setError(apiErr.message ?? "Something went wrong");
   }
 
-  // Connected for as long as this panel (i.e. the Green Deals tab) is
+  // Connected for as long as this panel (i.e. the Buys tab's Scanner section) is
   // mounted -- not just while a crawl is running -- so a run started from
   // another tab/device shows up here immediately instead of waiting for
   // the next mount.

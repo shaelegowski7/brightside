@@ -418,3 +418,40 @@ class SupplierScanResult(Base):
 
     first_seen = Column(DateTime(timezone=True), default=utcnow)
     last_seen = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class DealItem(Base):
+    """One row per product on the PWA's Buys tab (app/buy_list.py).
+
+    status: 'new' (a scanner find waiting for a yes/no), 'buy' (confirmed,
+    go and buy it), 'bought', or 'bin' (discarded; kept so it can be
+    restored and so the scanner doesn't keep re-adding it). The price and
+    profit columns are a snapshot taken when the row was added, so a later
+    re-score never changes a deal someone has already confirmed. source is
+    'scanner' (added by pipeline.py on a PASS) or 'manual' (added in the app).
+    """
+
+    __tablename__ = "deal_items"
+
+    id = Column(Integer, primary_key=True, index=True)
+    status = Column(String, nullable=False, default="new", index=True)
+    source = Column(String, nullable=False)
+    deal_id = Column(Integer, ForeignKey("deals.id"), nullable=True, index=True)
+    score_id = Column(Integer, ForeignKey("scores.id"), nullable=True)
+    asin = Column(String, nullable=True, index=True)
+    title = Column(String, nullable=False)
+    retailer = Column(String, nullable=True)
+    retailer_url = Column(String, nullable=True)
+    image_url = Column(String, nullable=True)
+    buy_price = Column(Integer, nullable=True)   # pence, per unit
+    sell_price = Column(Integer, nullable=True)   # pence
+    net_profit = Column(Integer, nullable=True)   # pence, per unit
+    roi = Column(Float, nullable=True)
+    est_monthly_sales = Column(Float, nullable=True)
+    flags_json = Column(JSON, nullable=True)
+    qty = Column(Integer, nullable=True)
+    notes = Column(String, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow)
+    created_by = Column(String, nullable=True)   # user email; null for the scanner
+    status_changed_at = Column(DateTime(timezone=True), default=utcnow)
+    status_changed_by = Column(String, nullable=True)

@@ -17,7 +17,7 @@ synchronous scan-and-verdict flow.
 """
 from sqlalchemy.orm import Session
 
-from . import discord_notifier, keepa_client, models, resolver, spapi_client
+from . import buy_list, discord_notifier, keepa_client, models, resolver, spapi_client
 from .config import get_settings
 from .decision.engine import DecisionConfig, Verdict, resolve_sell_price, score_deal
 from .matching import amazon_url, cache, jsonld, model_number, title_search_cache, title_validate
@@ -220,6 +220,15 @@ def process_deal(db: Session, raw: RawDeal, decision_cfg: DecisionConfig, fee_pr
     if score.verdict == Verdict.REJECT.value:
         print(f"[PIPELINE] {product.asin}: REJECT ({score.verdict_reason})")
         return
+
+    # The PWA's Buys tab: every pass lands in its Scanner section for a
+    # confirm/bin decision, whether or not Discord gets pinged below. A
+    # failure here must never stop the ping.
+    try:
+        buy_list.add_from_scanner(db, deal, product, score)
+    except Exception as e:
+        db.rollback()
+        print(f"[PIPELINE] {product.asin}: couldn't add to the Buys tab's scanner list: {e}")
 
     thresholds = app_cfg["thresholds"]
     if not discord_notifier.should_ping(

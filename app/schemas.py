@@ -65,3 +65,26 @@ class ConfirmedDeal(BaseModel):
     flags: list[str] = []
     ts: datetime | None = None
     amazon_url: str | None = None
+
+
+class BuyCreate(BaseModel):
+    """A buy added by hand on the Buys tab. Money is in pence, like every
+    other endpoint here (the PWA converts from pounds)."""
+    title: str
+    asin: str | None = None
+    retailer: str | None = None
+    retailer_url: str | None = None
+    buy_price: int | None = None   # pence, per unit
+    sell_price: int | None = None   # pence
+    net_profit: int | None = None   # pence, per unit
+    roi: float | None = None   # 0.3 = 30%; worked out from profit / buy price when left out
+    est_monthly_sales: float | None = None
+    qty: int | None = None
+    notes: str | None = None
+    status: str = "buy"
+
+
+class BuyUpdate(BaseModel):
+    status: str | None = None   # new | buy | bought | bin
+    notes: str | None = None
+    qty: int | None = None

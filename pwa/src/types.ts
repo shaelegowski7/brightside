@@ -36,22 +36,49 @@ export interface CrawlStatus {
   sources: CrawlSourceStatus[];
 }
 
-// Mirrors app/schemas.py's ConfirmedDeal.
-export interface ConfirmedDeal {
+// Mirrors app/buy_list.py's to_dict() (GET /buys.json, POST/PATCH /buys).
+export type DealItemStatus = "new" | "buy" | "bought" | "bin";
+
+export interface DealItem {
+  id: number;
+  status: DealItemStatus;
+  source: "scanner" | "manual";
+  asin: string | null;
   title: string;
   retailer: string | null;
   retailer_url: string | null;
-  asin: string | null;
-  match_confidence: string | null;
-  buy_price_pence: number;
+  image_url: string | null;
+  buy_price_pence: number | null;
   sell_price_pence: number | null;
   net_profit_pence: number | null;
   roi: number | null;
   est_monthly_sales: number | null;
-  verdict: "PASS" | "PASS_WITH_FLAGS" | "REJECT";
   flags: string[];
-  ts: string | null;
+  qty: number | null;
+  notes: string | null;
+  created_at: string | null;
+  created_by: string | null;
+  status_changed_at: string | null;
+  status_changed_by: string | null;
   amazon_url: string | null;
+}
+
+export interface BuysResponse {
+  items: DealItem[];
+  scanner_on: boolean;
+}
+
+// Mirrors app/schemas.py's BuyCreate. Money in pence.
+export interface BuyCreate {
+  title: string;
+  asin?: string | null;
+  retailer?: string | null;
+  retailer_url?: string | null;
+  buy_price?: number | null;
+  sell_price?: number | null;
+  net_profit?: number | null;
+  qty?: number | null;
+  notes?: string | null;
 }
 
 // Mirrors app/business_dashboard.py's combine() output (GET /dashboard.json).
