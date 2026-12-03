@@ -1,0 +1,241 @@
+"""Every Amazon order line, for the Dashboard's sales explorer.
+
+Source: Amazon's All Orders report (GET_FLAT_FILE_ALL_ORDERS_DATA_BY_ORDER_
+DATE_GENERAL), one row per SKU per order with price, quantity, FBA/FBM and
+status. No buyer names or addresses are kept (the report's ship-to columns
+are ignored). Amazon only fills it for up to ~30 days per request (a
+180-day request came back empty on 3 Dec 2026), so ranges are split into
+30-day windows.
+
+Sync (in a background thread, started by GET /sales.json when the data is
+over SYNC_EVERY_SECONDS old):
+- first time (table empty): walk back 30 days at a time until two windows
+  in a row are empty (history started 13 Sep 2026), capped at MAX_BACKFILL_WINDOWS
+- after that: re-read the last RESYNC_DAYS, so pending orders become shipped
+  or cancelled and late ones land
+Rows are upserted on Amazon's order-item-id.
+"""
+from __future__ import annotations
+
+import csv
+import gzip
+import io
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+
+import requests
+from sqlalchemy.orm import Session
+
+from . import models, seller_central, spapi_client
+from .database import SessionLocal
+from .models import utcnow
+
+REPORT_TYPE = "GET_FLAT_FILE_ALL_ORDERS_DATA_BY_ORDER_DATE_GENERAL"
+WINDOW_DAYS = 30
+RESYNC_DAYS = 35
+MAX_BACKFILL_WINDOWS = 26          # about two years
+SYNC_EVERY_SECONDS = 1800
+MIN_REFRESH_SECONDS = 120
+POLL_SECONDS = 8
+MAX_WAIT_SECONDS = 600
+
+
+class SalesSyncError(Exception):
+    pass
+
+
+def _ts(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def fetch_report(start: datetime, end: datetime, *, sleep=time.sleep) -> str:
+    """Requests the All Orders report for [start, end) and returns its text."""
+    _, mk = seller_central._ids()
+    made = spapi_client._post("/reports/2021-06-30/reports", {
+        "reportType": REPORT_TYPE, "marketplaceIds": [mk], "dataStartTime": _ts(start), "dataEndTime": _ts(end)})
+    if not made or not made.get("reportId"):
+        raise SalesSyncError("Amazon didn't accept the orders report request")
+    waited, status = 0, {}
+    while waited < MAX_WAIT_SECONDS:
+        sleep(POLL_SECONDS)
+        waited += POLL_SECONDS
+        status = spapi_client._get(f"/reports/2021-06-30/reports/{made['reportId']}", {}) or {}
+        if status.get("processingStatus") in ("DONE", "CANCELLED", "FATAL"):
+            break
+    state = status.get("processingStatus")
+    if state == "CANCELLED":
+        return ""   # Amazon cancels a report that has no data
+    if state != "DONE":
+        raise SalesSyncError(f"Orders report didn't finish ({state or 'no answer'})")
+    doc = spapi_client._get(f"/reports/2021-06-30/documents/{status['reportDocumentId']}", {})
+    if not doc or not doc.get("url"):
+        raise SalesSyncError("Couldn't get the orders report document")
+    try:
+        resp = requests.get(doc["url"], timeout=60)
+        resp.raise_for_status()
+    except requests.RequestException as e:
+        raise SalesSyncError(f"Couldn't download the orders report: {e}") from e
+    raw = gzip.decompress(resp.content) if doc.get("compressionAlgorithm") == "GZIP" else resp.content
+    return raw.decode("utf-8", errors="replace")
+
+
+def _pence(v: str | None) -> int | None:
+    v = (v or "").strip()
+    if not v:
+        return None
+    try:
+        return round(float(v) * 100)
+    except ValueError:
+        return None
+
+
+def _date(v: str | None) -> datetime | None:
+    v = (v or "").strip()
+    if not v:
+        return None
+    try:
+        return datetime.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def parse_report(text: str) -> list[dict]:
+    rows = []
+    for r in csv.DictReader(io.StringIO(text), delimiter="\t"):
+        oid, iid, when = (r.get("amazon-order-id") or "").strip(), (r.get("order-item-id") or "").strip(), _date(r.get("purchase-date"))
+        if not oid or when is None:
+            continue
+        promo = [p for p in (_pence(r.get("item-promotion-discount")), _pence(r.get("ship-promotion-discount"))) if p is not None]
+        rows.append({
+            # order-item-id is Amazon's unique line id; older report rows can lack it.
+            "order_item_id": iid or f"{oid}:{(r.get('sku') or '').strip()}",
+            "order_id": oid,
+            "purchase_date": when,
+            "last_updated": _date(r.get("last-updated-date")),
+            "order_status": (r.get("order-status") or "").strip() or None,
+            "item_status": (r.get("item-status") or "").strip() or None,
+            "channel": "FBA" if (r.get("fulfillment-channel") or "").strip() == "Amazon" else "FBM",
+            "sku": (r.get("sku") or "").strip() or None,
+            "asin": (r.get("asin") or "").strip().upper() or None,
+            "title": (r.get("product-name") or "").strip() or None,
+            "quantity": int(float(r.get("quantity") or 0) or 0),
+            "item_price": _pence(r.get("item-price")),
+            "shipping_price": _pence(r.get("shipping-price")),
+            "promo_discount": sum(promo) if promo else None,
+            "is_business": (r.get("is-business-order") or "").strip().lower() == "true",
+        })
+    return rows
+
+
+def upsert(db: Session, rows: list[dict]) -> int:
+    if not rows:
+        return 0
+    ids = [r["order_item_id"] for r in rows]
+    existing = {s.order_item_id: s for s in db.query(models.SalesItem).filter(models.SalesItem.order_item_id.in_(ids))}
+    now = utcnow()
+    for r in rows:
+        item = existing.get(r["order_item_id"])
+        if item is None:
+            item = models.SalesItem(order_item_id=r["order_item_id"])
+            db.add(item)
+            existing[r["order_item_id"]] = item
+        for k, v in r.items():
+            setattr(item, k, v)
+        item.synced_at = now
+    db.commit()
+    return len(rows)
+
+
+def sync(db: Session, *, now: datetime | None = None, fetch=None) -> int:
+    """One sync pass (see module docstring). Returns rows written."""
+    fetch = fetch or fetch_report
+    now = now or (datetime.now(timezone.utc) - timedelta(minutes=3))
+    if db.query(models.SalesItem.id).first() is None:
+        written, empty_run, end = 0, 0, now
+        for _ in range(MAX_BACKFILL_WINDOWS):
+            start = end - timedelta(days=WINDOW_DAYS)
+            rows = parse_report(fetch(start, end))
+            written += upsert(db, rows)
+            empty_run = 0 if rows else empty_run + 1
+            if empty_run >= 2:
+                break
+            end = start
+        return written
+    written, end = 0, now
+    start_limit = now - timedelta(days=RESYNC_DAYS)
+    while end > start_limit:
+        start = max(start_limit, end - timedelta(days=WINDOW_DAYS))
+        written += upsert(db, parse_report(fetch(start, end)))
+        end = start
+    return written
+
+
+_state: dict = {"running": False, "at": 0.0, "error": None}
+_lock = threading.Lock()
+
+
+def _run_sync() -> None:
+    db = SessionLocal()
+    try:
+        sync(db)
+        with _lock:
+            _state.update(at=time.time(), error=None)
+    except Exception as e:   # background thread: report, never crash the server
+        db.rollback()
+        print(f"[SALES] sync failed: {e}")
+        with _lock:
+            _state["error"] = str(e) or e.__class__.__name__
+    finally:
+        db.close()
+        with _lock:
+            _state["running"] = False
+
+
+def _start_sync() -> None:
+    threading.Thread(target=_run_sync, name="sales-sync", daemon=True).start()
+
+
+def ensure_fresh(refresh: bool = False) -> dict:
+    """Starts a background sync if the data is stale; returns sync status."""
+    with _lock:
+        age = time.time() - _state["at"]
+        start = not _state["running"] and (age >= SYNC_EVERY_SECONDS or (refresh and age >= MIN_REFRESH_SECONDS))
+        if start:
+            _state["running"] = True
+            _state["error"] = None
+        out = {"syncing": _state["running"], "synced_at": _iso(_state["at"]), "error": _state["error"]}
+    if start:
+        _start_sync()
+    return out
+
+
+def _iso(ts: float) -> str | None:
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="seconds") if ts else None
+
+
+def list_sales(db: Session) -> dict:
+    """Every order line, oldest first, plus product titles by ASIN (sent
+    once rather than on every line). Money in pounds."""
+    rows = db.query(models.SalesItem).order_by(models.SalesItem.purchase_date).all()
+    products: dict[str, str] = {}
+    items = []
+    for r in rows:
+        key = r.asin or r.sku or ""
+        if key and r.title and key not in products:
+            products[key] = r.title
+        items.append({
+            "order_id": r.order_id,
+            "date": r.purchase_date.isoformat() if r.purchase_date else None,
+            "status": r.order_status,
+            "item_status": r.item_status,
+            "channel": r.channel,
+            "sku": r.sku,
+            "asin": key,
+            "qty": r.quantity,
+            "price": r.item_price / 100 if r.item_price is not None else None,
+            "shipping": r.shipping_price / 100 if r.shipping_price is not None else None,
+            "promo": r.promo_discount / 100 if r.promo_discount is not None else None,
+            "business": bool(r.is_business),
+        })
+    return {"items": items, "products": products}

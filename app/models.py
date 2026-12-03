@@ -473,3 +473,30 @@ class AttentionDismissal(Base):
     title = Column(String, nullable=True)
     dismissed_by = Column(String, nullable=True)   # user email
     dismissed_at = Column(DateTime(timezone=True), default=utcnow)
+
+
+class SalesItem(Base):
+    """One line of an Amazon order (one SKU in one order), from Amazon's
+    All Orders report (app/sales.py). item_price is what Amazon reports for
+    the line: unit price x quantity, in pence. Re-synced while recent, so
+    order_status moves from Pending to Shipped (or Cancelled)."""
+
+    __tablename__ = "sales_items"
+
+    id = Column(Integer, primary_key=True, index=True)
+    order_item_id = Column(String, unique=True, nullable=False, index=True)
+    order_id = Column(String, nullable=False, index=True)
+    purchase_date = Column(DateTime(timezone=True), nullable=False, index=True)
+    last_updated = Column(DateTime(timezone=True), nullable=True)
+    order_status = Column(String, nullable=True)
+    item_status = Column(String, nullable=True)
+    channel = Column(String, nullable=True)            # 'FBA' | 'FBM'
+    sku = Column(String, nullable=True)
+    asin = Column(String, nullable=True, index=True)
+    title = Column(String, nullable=True)
+    quantity = Column(Integer, nullable=False, default=0)
+    item_price = Column(Integer, nullable=True)        # pence, whole line
+    shipping_price = Column(Integer, nullable=True)    # pence
+    promo_discount = Column(Integer, nullable=True)    # pence, item + shipping promotions as reported
+    is_business = Column(Boolean, nullable=True)
+    synced_at = Column(DateTime(timezone=True), default=utcnow)

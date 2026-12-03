@@ -244,3 +244,28 @@ export interface DashboardData {
   };
   stock?: DashStockRow[];
 }
+
+// Mirrors app/sales.py's list_sales() (GET /sales.json): every Amazon order
+// line since the first sale. Money in pounds; `price` is the whole line.
+export interface SaleLine {
+  order_id: string;
+  date: string;
+  status: string | null;
+  item_status: string | null;
+  channel: "FBA" | "FBM" | null;
+  sku: string | null;
+  asin: string;
+  qty: number;
+  price: number | null;
+  shipping: number | null;
+  promo: number | null;
+  business: boolean;
+}
+
+export interface SalesData {
+  items: SaleLine[];
+  products: Record<string, string>;
+  syncing: boolean;
+  synced_at: string | null;
+  error: string | null;
+}
