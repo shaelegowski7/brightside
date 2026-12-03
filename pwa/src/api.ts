@@ -1,5 +1,7 @@
 import { supabase } from "./supabaseClient";
-import type { ApiError, ConfirmedDeal, CrawlStatus, DashboardData, ScanResponse } from "./types";
+import type {
+  ApiError, BuyCreate, BuysResponse, CrawlStatus, DashboardData, DealItem, DealItemStatus, ScanResponse,
+} from "./types";
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL as string;
 
@@ -49,19 +51,40 @@ export async function postScan(ean: string, buyPricePence: number): Promise<Scan
   return (await resp.json()) as ScanResponse;
 }
 
-export async function getConfirmedDeals(): Promise<ConfirmedDeal[]> {
+// The Buys tab (app/buy_list.py). 422s carry a plain-English `detail`
+// (e.g. "A product name is needed"), shown as-is.
+async function _buysFetch<T>(path: string, init?: RequestInit): Promise<T> {
   let resp: Response;
   try {
-    resp = await fetch(`${API_BASE_URL}/deals.json`, { headers: await authHeader() });
+    resp = await fetch(`${API_BASE_URL}${path}`, {
+      ...init,
+      headers: { "Content-Type": "application/json", ...(await authHeader()) },
+    });
   } catch {
     throw { status: 0, message: "Network error -- check your connection" } satisfies ApiError;
   }
 
   if (resp.status === 401 || resp.status === 403) throw await handleAuthFailure(resp.status);
   if (!resp.ok) {
-    throw { status: resp.status, message: `Server error (${resp.status})` } satisfies ApiError;
+    const body = (await resp.json().catch(() => null)) as { detail?: unknown } | null;
+    const detail = typeof body?.detail === "string" ? body.detail : null;
+    throw { status: resp.status, message: detail ?? `Server error (${resp.status})` } satisfies ApiError;
   }
-  return (await resp.json()) as ConfirmedDeal[];
+  return (await resp.json()) as T;
+}
+
+export function getBuys(): Promise<BuysResponse> {
+  return _buysFetch<BuysResponse>("/buys.json");
+}
+
+export function addBuy(body: BuyCreate): Promise<DealItem> {
+  return _buysFetch<DealItem>("/buys", { method: "POST", body: JSON.stringify(body) });
+}
+
+export function updateBuy(
+  id: number, patch: { status?: DealItemStatus; notes?: string; qty?: number },
+): Promise<DealItem> {
+  return _buysFetch<DealItem>(`/buys/${id}`, { method: "PATCH", body: JSON.stringify(patch) });
 }
 
 // The Dashboard tab: Google Sheet + Seller Central, cached server-side for
@@ -131,7 +154,7 @@ export function connectCrawlWebSocket(
     // Fetched fresh on every connect() call, including reconnects -- not
     // once at the top -- since access tokens expire (~1h) and this socket
     // can live for hours (see CrawlPanel.tsx: connected for as long as the
-    // Green Deals tab is mounted). Reusing a token captured at the first
+    // Buys tab's Scanner section is mounted). Reusing a token captured at the first
     // connect would start failing auth on any reconnect after it expires.
     const { data } = await supabase.auth.getSession();
     if (!data.session) {

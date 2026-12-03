@@ -10,7 +10,7 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from . import auth, business_dashboard, crawl_runner, dashboard, models, monitoring, purchases, scan, schemas
+from . import auth, business_dashboard, buy_list, crawl_runner, dashboard, models, monitoring, purchases, scan, schemas
 from .config import get_config, get_settings
 from .database import engine, get_db
 from .decision.engine import DecisionConfig
@@ -25,7 +25,7 @@ app = FastAPI(title="FBA Deal Scanner")
 _pwa_origin = get_settings().pwa_origin
 if _pwa_origin:
     app.add_middleware(
-        CORSMiddleware, allow_origins=[_pwa_origin], allow_methods=["POST", "GET"],
+        CORSMiddleware, allow_origins=[_pwa_origin], allow_methods=["POST", "GET", "PATCH"],
         allow_headers=["*"], allow_credentials=False,
     )
 
@@ -236,6 +236,42 @@ async def crawl_ws(websocket: WebSocket):
             await asyncio.sleep(poll_interval)
     except WebSocketDisconnect:
         pass
+
+
+@app.get("/buys.json")
+def buys_json(db: Session = Depends(get_db), _: auth.AuthedUser = Depends(auth.require_user)):
+    """The PWA's Buys tab: confirmed buys, scanner finds waiting for a
+    yes/no, bought, and the bin (app/buy_list.py). The client splits by status.
+    scanner_on says whether the automatic deal polls are running
+    (config.yaml live_pipeline.enabled), so the Scanner section can say so."""
+    scanner_on = bool((get_config().get("live_pipeline") or {}).get("enabled", True))
+    return {"items": buy_list.list_items(db), "scanner_on": scanner_on}
+
+
+@app.post("/buys")
+def create_buy(
+    body: schemas.BuyCreate, db: Session = Depends(get_db), user: auth.AuthedUser = Depends(auth.require_user)
+):
+    try:
+        item = buy_list.create_manual(db, user_email=user.email, **body.model_dump())
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    return buy_list.to_dict(item)
+
+
+@app.patch("/buys/{item_id}")
+def update_buy(
+    item_id: int, body: schemas.BuyUpdate, db: Session = Depends(get_db),
+    user: auth.AuthedUser = Depends(auth.require_user),
+):
+    """Confirm (status=buy), bin, mark bought, restore, or edit notes/qty."""
+    try:
+        item = buy_list.update_item(db, item_id, user_email=user.email, **body.model_dump())
+    except buy_list.ItemNotFound as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    return buy_list.to_dict(item)
 
 
 @app.get("/dashboard.json")

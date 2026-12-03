@@ -924,3 +924,172 @@ a {
     font-size: 13px;
   }
 }
+
+/* Buys tab (components/Buys.tsx) */
+.seg {
+  display: flex;
+  gap: 4px;
+  background: var(--chip-bg);
+  border-radius: 999px;
+  padding: 3px;
+  margin-bottom: 14px;
+}
+
+.seg button {
+  flex: 1;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
+  padding: 8px 10px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.seg button.active {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.seg-count {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  background: var(--chip-bg);
+  border-radius: 999px;
+  padding: 1px 7px;
+  min-width: 20px;
+}
+
+.seg button.active .seg-count {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.buys-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.buys-head .muted,
+.buys-intro {
+  margin: 0 0 12px;
+}
+
+.buys-head .muted {
+  margin: 0;
+}
+
+.buys-error {
+  background: var(--red-bg);
+  color: var(--red);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 13px;
+  margin: 0 0 12px;
+}
+
+.deal-card.item-new {
+  border-left-color: var(--accent);
+}
+
+.deal-card.item-bought,
+.deal-card.item-bin {
+  border-left-color: var(--border);
+}
+
+.deal-card.item-bin .deal-title,
+.deal-card.item-bin .deal-stats {
+  opacity: 0.75;
+}
+
+.deal-card .deal-stats {
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+
+.item-notes {
+  margin: 8px 0 0;
+  font-size: 13px;
+}
+
+.item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.item-actions .btn-act {
+  width: auto;
+  margin: 0;
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.item-actions .btn-act.btn-go {
+  background: var(--green-bg);
+  color: var(--green);
+  border-color: transparent;
+}
+
+.item-actions .btn-act:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+.bought-block {
+  margin-top: 18px;
+}
+
+.bought-block .deal-list {
+  margin-top: 10px;
+}
+
+.link-btn {
+  background: none;
+  border: none;
+  padding: 4px 0;
+  color: var(--accent);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.scanner-crawl {
+  margin-top: 24px;
+}
+
+.add-buy {
+  margin-bottom: 14px;
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.form-grid .span-2 {
+  grid-column: span 2;
+}
+
+@media (max-width: 480px) {
+  .form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .form-grid .span-2 {
+    grid-column: auto;
+  }
+}

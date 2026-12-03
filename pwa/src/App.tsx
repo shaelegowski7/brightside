@@ -5,7 +5,7 @@ import { postScan } from "./api";
 import { Scanner } from "./components/Scanner";
 import { PriceEntry } from "./components/PriceEntry";
 import { VerdictView } from "./components/VerdictView";
-import { ConfirmedDeals } from "./components/ConfirmedDeals";
+import { Buys } from "./components/Buys";
 import { BusinessDashboard } from "./components/BusinessDashboard";
 import { LoginForm } from "./components/Auth/LoginForm";
 import { MfaEnroll } from "./components/Auth/MfaEnroll";
@@ -20,7 +20,7 @@ type Stage =
   | { name: "result"; result: ScanResponse }
   | { name: "error"; message: string; ean: string };
 
-type View = "scan" | "deals" | "dashboard";
+type View = "scan" | "buys" | "dashboard";
 
 // Mandatory MFA -- no state here ever renders the app shell below aal2.
 // A fresh account (zero verified TOTP factors) goes through enrollment;
@@ -29,7 +29,7 @@ type View = "scan" | "deals" | "dashboard";
 // through a plain challenge instead. A 403 from Brightside's own backend
 // allowlist (a real-but-unrecognised account) isn't handled as a top-
 // level gate state -- it can only happen after the app is already
-// `ready`, and the existing per-view error handling in ConfirmedDeals/
+// `ready`, and the existing per-view error handling in Buys/
 // ScanFlow already surfaces the ApiError's message inline, which is
 // enough for the rare case this actually fires (the allowlist changing
 // under a live session).
@@ -139,7 +139,7 @@ export function App() {
   // where auth comes from. onAuthLost is now a no-op: a 401 is already
   // handled inside api.ts (it signs the session out itself), and that
   // triggers the onAuthStateChange listener above on its own -- nothing
-  // left for the callback to do, but ConfirmedDeals/CrawlPanel still call
+  // left for the callback to do, but Buys/CrawlPanel still call
   // it as their "stop showing stale data for this view" signal.
   const onAuthLost = () => {};
 
@@ -151,8 +151,8 @@ export function App() {
           <button type="button" className={view === "scan" ? "active" : ""} onClick={() => setView("scan")}>
             Scan
           </button>
-          <button type="button" className={view === "deals" ? "active" : ""} onClick={() => setView("deals")}>
-            Green Deals
+          <button type="button" className={view === "buys" ? "active" : ""} onClick={() => setView("buys")}>
+            Buys
           </button>
           <button type="button" className={view === "dashboard" ? "active" : ""} onClick={() => setView("dashboard")}>
             Dashboard
@@ -172,8 +172,8 @@ export function App() {
           <ChangePassword onDone={() => setChangingPassword(false)} />
         ) : view === "dashboard" ? (
           <BusinessDashboard onAuthLost={onAuthLost} />
-        ) : view === "deals" ? (
-          <ConfirmedDeals onAuthLost={onAuthLost} />
+        ) : view === "buys" ? (
+          <Buys onAuthLost={onAuthLost} />
         ) : (
           <ScanFlow stage={stage} setStage={setStage} onAuthLost={onAuthLost} />
         )}
