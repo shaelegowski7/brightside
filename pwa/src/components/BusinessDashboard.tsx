@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
-import { getDashboard, recheckListing } from "../api";
-import type { ApiError, DashBuy, DashboardData, DashStockRow } from "../types";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { dismissAttention, getDashboard, recheckListing, restoreAttention } from "../api";
+import type { ApiError, DashAttentionKind, DashBuy, DashboardData, DashDismissal, DashStockRow } from "../types";
 
 // The Dashboard tab: the Brightside Google Sheet (buys, stock, profit) joined
 // to live Seller Central data (stock counts, listings, orders). Everything
@@ -92,6 +92,27 @@ export function BusinessDashboard({ onAuthLost }: { onAuthLost: () => void }) {
       .finally(() => setRecheck((r) => ({ ...r, all: false })));
   }
 
+  // Remove from / put back on Needs attention (shared by everyone).
+  const [movingKey, setMovingKey] = useState<string | null>(null);
+
+  function removeItem(item: AttentionItem) {
+    setMovingKey(itemId(item));
+    setRecheck((r) => ({ ...r, error: null }));
+    dismissAttention({ kind: item.kind, key: item.key, signature: item.signature, title: item.title })
+      .then((res) => setData((d) => (d ? { ...d, dismissed: res.dismissed } : d)))
+      .catch(recheckFailed)
+      .finally(() => setMovingKey(null));
+  }
+
+  function restoreItem(d: DashDismissal) {
+    setMovingKey(`r-${d.id}`);
+    setRecheck((r) => ({ ...r, error: null }));
+    restoreAttention(d.id)
+      .then((res) => setData((cur) => (cur ? { ...cur, dismissed: res.dismissed } : cur)))
+      .catch(recheckFailed)
+      .finally(() => setMovingKey(null));
+  }
+
   // Asks Amazon about one listing now.
   function recheckOne(sku: string, title: string) {
     setRecheck((r) => ({ ...r, sku, error: null }));
@@ -134,7 +155,15 @@ export function BusinessDashboard({ onAuthLost }: { onAuthLost: () => void }) {
       <Toolbar data={data} refreshing={refreshing} onRefresh={() => load(true)} />
       <SheetNotice data={data} />
       <Kpis data={data} />
-      <Attention data={data} recheck={recheck} onRecheckAll={recheckAll} onRecheckOne={recheckOne} />
+      <Attention
+        data={data}
+        recheck={recheck}
+        movingKey={movingKey}
+        onRecheckAll={recheckAll}
+        onRecheckOne={recheckOne}
+        onRemove={removeItem}
+        onRestore={restoreItem}
+      />
       {data.sheet && <BuyList buys={data.sheet.buy_list} byStatus={data.sheet.by_status} />}
       {data.stock && <StockTable rows={data.stock} hasSheet={!!data.sheet} />}
       {data.orders && <Orders orders={data.orders} />}
@@ -259,27 +288,136 @@ function clock(iso: string | null | undefined): string {
   return `${d.toLocaleDateString("en-GB", { day: "numeric", month: "short" })} ${t}`;
 }
 
+// Every Needs attention entry, flattened so removals can match any kind.
+// `signature` is the problem's text: a removal only hides the item while
+// the text is the same, so a new, different problem shows up again.
+interface AttentionItem {
+  kind: DashAttentionKind;
+  key: string;
+  signature: string;
+  title: string;
+  render: ReactNode;
+}
+
+function itemId(i: { kind: string; key: string }): string {
+  return `${i.kind}:${i.key}`;
+}
+
+function who(email: string | null): string {
+  return email ? email.split("@")[0] : "someone";
+}
+
+const KIND_BADGE: Record<DashAttentionKind, ReactNode> = {
+  listing_error: <span className="badge badge-reject">Listing error</span>,
+  stock_mismatch: <span className="badge badge-flags">Stock mismatch</span>,
+  to_list: <span className="chip">To list</span>,
+};
+
 function Attention({
   data,
   recheck,
+  movingKey,
   onRecheckAll,
   onRecheckOne,
+  onRemove,
+  onRestore,
 }: {
   data: DashboardData;
   recheck: RecheckState;
+  movingKey: string | null;
   onRecheckAll: () => void;
   onRecheckOne: (sku: string, title: string) => void;
+  onRemove: (item: AttentionItem) => void;
+  onRestore: (d: DashDismissal) => void;
 }) {
-  const flagged = (data.stock ?? []).filter((r) => r.flag && !(r.issues && r.flag.startsWith("Listing has")));
-  const problems = data.amazon?.listing_problems ?? [];
-  const todo = (data.stock ?? []).filter((r) => r.todo);
-  const count = flagged.length + problems.length + todo.length;
-  if (!count && !recheck.fixed.length) return null;
+  const [showRemoved, setShowRemoved] = useState(false);
+
+  const items: AttentionItem[] = [
+    ...(data.amazon?.listing_problems ?? []).map((p) => ({
+      kind: "listing_error" as const,
+      key: p.sku,
+      signature: p.issues.map((i) => i.message).sort().join("\n"),
+      title: p.title || p.sku,
+      render: (
+        <>
+          <span className={p.buyable ? "chip" : "chip chip-bad"}>{p.buyable ? "Still selling" : "Not buyable"}</span>
+          <a href={sellerCentralUrl(p.sku)} target="_blank" rel="noreferrer">
+            {p.title || p.sku}
+          </a>
+          <span className="muted small"> · {p.sku}</span>
+          {p.issues.map((i, n) => (
+            <div key={n} className="small attention-detail">
+              {i.message}
+            </div>
+          ))}
+          <div className="attention-meta small">
+            {p.last_updated && <span>Last edited {clock(p.last_updated)}</span>}
+            <span>Checked {clock(p.checked_at)}</span>
+            <button
+              type="button"
+              className="link-btn"
+              disabled={recheck.sku === p.sku || recheck.all}
+              onClick={() => onRecheckOne(p.sku, p.title)}
+            >
+              {recheck.sku === p.sku ? "Checking…" : "Recheck"}
+            </button>
+          </div>
+          {recheck.still[p.sku] && (
+            <div className="small attention-still">
+              Amazon still reports this error. After an edit it can take a while, sometimes hours, before Amazon
+              rechecks the listing.
+            </div>
+          )}
+        </>
+      ),
+    })),
+    ...(data.stock ?? [])
+      .filter((r) => r.flag && !(r.issues && r.flag.startsWith("Listing has")))
+      .map((r) => ({
+        kind: "stock_mismatch" as const,
+        key: r.asin,
+        signature: r.flag ?? "",
+        title: r.title || r.asin,
+        render: (
+          <>
+            <a href={amazonUrl(r.asin)} target="_blank" rel="noreferrer">
+              {r.title || r.asin}
+            </a>
+            <div className="small attention-detail">{r.flag}</div>
+          </>
+        ),
+      })),
+    ...(data.stock ?? [])
+      .filter((r) => r.todo)
+      .map((r) => ({
+        kind: "to_list" as const,
+        key: r.asin,
+        signature: r.todo ?? "",
+        title: r.title || r.asin,
+        render: (
+          <>
+            <a href={amazonUrl(r.asin)} target="_blank" rel="noreferrer">
+              {r.title || r.asin}
+            </a>
+            <div className="small attention-detail">
+              {r.todo}: {whole(r.sheet_at_home)} at home, {whole(r.sheet_on_way)} on the way
+            </div>
+          </>
+        ),
+      })),
+  ];
+
+  const removals = new Map((data.dismissed ?? []).map((d) => [itemId(d), d]));
+  const isRemoved = (i: AttentionItem) => removals.get(itemId(i))?.signature === i.signature;
+  const shown = items.filter((i) => !isRemoved(i));
+  const removed = items.filter(isRemoved).map((i) => ({ item: i, by: removals.get(itemId(i))! }));
+
+  if (!shown.length && !removed.length && !recheck.fixed.length) return null;
   return (
     <section className="card dash-section">
       <div className="attention-head">
         <h2>
-          Needs attention <span className="count">{count}</span>
+          Needs attention <span className="count">{shown.length}</span>
         </h2>
         <div className="attention-tools">
           {data.listings_checked_at && (
@@ -300,61 +438,63 @@ function Attention({
           ✓ Fixed: {t}. Amazon no longer reports an error.
         </p>
       ))}
-      <ul className="attention-list">
-        {problems.map((p) => (
-          <li key={`p-${p.sku}`}>
-            <span className="badge badge-reject">Listing error</span>
-            <span className={p.buyable ? "chip" : "chip chip-bad"}>{p.buyable ? "Still selling" : "Not buyable"}</span>
-            <a href={sellerCentralUrl(p.sku)} target="_blank" rel="noreferrer">
-              {p.title || p.sku}
-            </a>
-            <span className="muted small"> · {p.sku}</span>
-            {p.issues.map((i, n) => (
-              <div key={n} className="small attention-detail">
-                {i.message}
+      {shown.length === 0 ? (
+        <p className="muted">Nothing needs attention right now.</p>
+      ) : (
+        <ul className="attention-list">
+          {shown.map((i) => (
+            <li key={itemId(i)}>
+              <div className="attention-row">
+                <div className="attention-body">
+                  {KIND_BADGE[i.kind]}
+                  {i.render}
+                </div>
+                <button
+                  type="button"
+                  className="btn-remove"
+                  disabled={movingKey === itemId(i)}
+                  onClick={() => onRemove(i)}
+                  title="Remove from Needs attention for everyone"
+                >
+                  {movingKey === itemId(i) ? "…" : "Remove"}
+                </button>
               </div>
-            ))}
-            <div className="attention-meta small">
-              {p.last_updated && <span>Last edited {clock(p.last_updated)}</span>}
-              <span>Checked {clock(p.checked_at)}</span>
-              <button
-                type="button"
-                className="link-btn"
-                disabled={recheck.sku === p.sku || recheck.all}
-                onClick={() => onRecheckOne(p.sku, p.title)}
-              >
-                {recheck.sku === p.sku ? "Checking…" : "Recheck"}
-              </button>
-            </div>
-            {recheck.still[p.sku] && (
-              <div className="small attention-still">
-                Amazon still reports this error. After an edit it can take a while, sometimes hours, before Amazon
-                rechecks the listing.
-              </div>
-            )}
-          </li>
-        ))}
-        {flagged.map((r) => (
-          <li key={`f-${r.asin}`}>
-            <span className="badge badge-flags">Stock mismatch</span>
-            <a href={amazonUrl(r.asin)} target="_blank" rel="noreferrer">
-              {r.title || r.asin}
-            </a>
-            <div className="small attention-detail">{r.flag}</div>
-          </li>
-        ))}
-        {todo.map((r) => (
-          <li key={`t-${r.asin}`}>
-            <span className="chip">To list</span>
-            <a href={amazonUrl(r.asin)} target="_blank" rel="noreferrer">
-              {r.title || r.asin}
-            </a>
-            <div className="small attention-detail">
-              {r.todo}: {whole(r.sheet_at_home)} at home, {whole(r.sheet_on_way)} on the way
-            </div>
-          </li>
-        ))}
-      </ul>
+            </li>
+          ))}
+        </ul>
+      )}
+      {removed.length > 0 && (
+        <div className="removed-block">
+          <button type="button" className="link-btn" onClick={() => setShowRemoved(!showRemoved)}>
+            {showRemoved ? "Hide" : "Show"} removed ({removed.length})
+          </button>
+          {showRemoved && (
+            <ul className="attention-list removed-list">
+              {removed.map(({ item, by }) => (
+                <li key={`r-${by.id}`}>
+                  <div className="attention-row">
+                    <div className="attention-body">
+                      {KIND_BADGE[item.kind]}
+                      <span className="removed-title">{item.title}</span>
+                      <div className="small attention-detail">
+                        Removed by <strong>{who(by.dismissed_by)}</strong> · {clock(by.dismissed_at)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-remove"
+                      disabled={movingKey === `r-${by.id}`}
+                      onClick={() => onRestore(by)}
+                    >
+                      {movingKey === `r-${by.id}` ? "…" : "Restore"}
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
     </section>
   );
 }
