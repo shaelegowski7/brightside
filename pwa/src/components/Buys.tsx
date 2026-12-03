@@ -348,14 +348,12 @@ function ItemCard({ item, when, children }: { item: DealItem; when: string; chil
           </span>
         )}
       </div>
+      <div className="item-links">
+        <LinkPill href={item.amazon_url} label="Amazon" missing="Amazon: needs ASIN" />
+        <LinkPill href={item.selleramp_url} label="SellerAmp" missing="SellerAmp: needs ASIN" />
+        <LinkPill href={item.retailer_url} label={`Buy at ${item.retailer ?? "shop"}`} missing="No buy link" />
+      </div>
       <div className="deal-meta">
-        {item.retailer_url ? (
-          <a href={item.retailer_url} target="_blank" rel="noreferrer">
-            Buy at {item.retailer ?? "shop"} ↗
-          </a>
-        ) : (
-          item.retailer && <span>{item.retailer}</span>
-        )}
         {item.qty !== null && <span>Qty {item.qty}</span>}
         <span>{when}</span>
         <span className="chip">{item.source === "scanner" ? "Scanner" : "Added by hand"}</span>
@@ -368,6 +366,19 @@ function ItemCard({ item, when, children }: { item: DealItem; when: string; chil
       {item.notes && <p className="item-notes">{item.notes}</p>}
       <div className="item-actions">{children}</div>
     </div>
+  );
+}
+
+function LinkPill({ href, label, missing }: { href: string | null; label: string; missing: string }) {
+  if (!href) {
+    return (
+      <span className="link-pill is-missing">{missing}</span>
+    );
+  }
+  return (
+    <a className="link-pill" href={href} target="_blank" rel="noreferrer">
+      {label} ↗
+    </a>
   );
 }
 

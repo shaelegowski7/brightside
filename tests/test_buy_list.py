@@ -89,6 +89,7 @@ def test_endpoints(db_session):
     assert made["status"] == "buy" and made["source"] == "manual" and made["asin"] == "B0DWDTSFLS"
     assert made["roi"] == 0.48 and made["created_by"] == TEST_USER_EMAIL
     assert made["amazon_url"] == "https://www.amazon.co.uk/dp/B0DWDTSFLS"
+    assert made["selleramp_url"] == "https://sas.selleramp.com/sas/lookup?search_term=B0DWDTSFLS&asin=B0DWDTSFLS"
 
     assert client.post("/buys", headers=AUTH_HEADERS, json={"title": "  "}).status_code == 422
     assert client.post("/buys", headers=AUTH_HEADERS, json={"title": "x", "status": "maybe"}).status_code == 422
