@@ -19,6 +19,10 @@ from .config import get_config
 
 CACHE_SECONDS = 600
 MIN_REFRESH_SECONDS = 60
+# "Recheck with Amazon" on Needs attention re-reads listings + stock only
+# (5 and 2 requests/second allowed), so it can run far more often than a
+# full refresh, which also pulls orders (about one call a minute).
+LISTINGS_MIN_REFRESH_SECONDS = 15
 
 # Sheet statuses, in the order stock moves through them.
 PIPELINE = ["Ordered", "In transit", "At home", "At Amazon"]
@@ -228,12 +232,15 @@ def combine(*, buys, monthly, expenses, inventory, listings, orders, order_days:
             "skus_in_stock": sum(1 for i in inv if i["fulfillable"] > 0),
             "listings": len(lis),
             "listings_buyable": sum(1 for li in lis if "BUYABLE" in li["status"]),
-            "listing_problems": [
-                {"sku": li["sku"], "asin": li["asin"], "title": li["title"], "price": li["price"],
-                 "channel": li["channel"], "status": li["status"],
-                 "issues": [i for i in li["issues"] if i["severity"] == "ERROR"]}
-                for li in lis if any(i["severity"] == "ERROR" for i in li["issues"])
-            ],
+            # Not-buyable listings first: those errors are costing sales.
+            "listing_problems": sorted(
+                ({"sku": li["sku"], "asin": li["asin"], "title": li["title"], "price": li["price"],
+                  "channel": li["channel"], "status": li["status"], "buyable": "BUYABLE" in li["status"],
+                  "last_updated": li.get("last_updated") or None,
+                  "issues": [i for i in li["issues"] if i["severity"] == "ERROR"]}
+                 for li in lis if any(i["severity"] == "ERROR" for i in li["issues"])),
+                key=lambda p: p["buyable"],
+            ),
         }
     if orders is not None:
         out["orders"] = _orders_section(orders, order_days, today)
@@ -244,7 +251,19 @@ def combine(*, buys, monthly, expenses, inventory, listings, orders, order_days:
     return out
 
 
+def _amazon(sources: dict, name: str, fn):
+    try:
+        page = fn()
+        sources[name] = {"ok": True, "rows": len(page.rows), "partial": page.partial}
+        return page.rows
+    except seller_central.SellerCentralError as e:
+        sources[name] = {"ok": False, "error": str(e)}
+        return None
+
+
 def _fetch_all() -> dict:
+    """Every source, raw. Kept in the cache as-is so a listings-only recheck
+    can swap in fresh listings and rebuild without re-reading the rest."""
     sources: dict[str, dict] = {}
     buys = monthly = expenses = None
     sheet_id = (get_config().get("dashboard") or {}).get("sheet_id")
@@ -262,34 +281,80 @@ def _fetch_all() -> dict:
         except google_sheet.SheetError as e:
             sources["sheet"] = {"ok": False, "error": str(e), "share_with": google_sheet.service_account_email()}
 
-    def amazon(name, fn):
-        try:
-            page = fn()
-            sources[name] = {"ok": True, "rows": len(page.rows), "partial": page.partial}
-            return page.rows
-        except seller_central.SellerCentralError as e:
-            sources[name] = {"ok": False, "error": str(e)}
-            return None
+    inventory = _amazon(sources, "inventory", seller_central.fba_inventory)
+    listings = _amazon(sources, "listings", seller_central.listings)
+    orders = _amazon(sources, "orders", seller_central.recent_orders)
+    now = time.time()
+    return {"raw": {"buys": buys, "monthly": monthly, "expenses": expenses, "inventory": inventory,
+                    "listings": listings, "orders": orders},
+            "sources": sources, "at": now, "listings_at": now, "checked": {}}
 
-    inventory = amazon("inventory", seller_central.fba_inventory)
-    listings = amazon("listings", seller_central.listings)
-    orders = amazon("orders", seller_central.recent_orders)
 
-    data = combine(buys=buys, monthly=monthly, expenses=expenses,
-                   inventory=inventory, listings=listings, orders=orders)
-    data["sources"] = sources
-    data["generated_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+def _refresh_listings(state: dict) -> None:
+    """Fresh listings + FBA stock into the cached state. A failed read keeps
+    the previous rows (its source chip turns red) rather than blanking them."""
+    for name, fn in (("inventory", seller_central.fba_inventory), ("listings", seller_central.listings)):
+        rows = _amazon(state["sources"], name, fn)
+        if rows is not None:
+            state["raw"][name] = rows
+    state["listings_at"] = time.time()
+    state["checked"] = {}
+
+
+def _iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="seconds")
+
+
+def _build(state: dict) -> dict:
+    data = combine(**state["raw"])
+    data["sources"] = state["sources"]
+    data["generated_at"] = _iso(state["at"])
+    data["listings_checked_at"] = _iso(state["listings_at"])
+    for p in (data.get("amazon") or {}).get("listing_problems", []):
+        p["checked_at"] = state["checked"].get(p["sku"]) or data["listings_checked_at"]
     return data
 
 
-def get_dashboard(refresh: bool = False) -> dict:
-    """Cached for CACHE_SECONDS; `refresh` forces a re-read, but never more
-    than once every MIN_REFRESH_SECONDS (the Orders API's refill rate)."""
+def get_dashboard(refresh: bool | str = False) -> dict:
+    """Cached for CACHE_SECONDS. refresh=True (or "all") re-reads everything,
+    at most once every MIN_REFRESH_SECONDS (the Orders API's refill rate);
+    refresh="listings" re-reads just listings and stock, at most once every
+    LISTINGS_MIN_REFRESH_SECONDS."""
     with _lock:
-        hit = _cache.get("data")
-        age = time.time() - _cache.get("at", 0)
-        if hit and (age < MIN_REFRESH_SECONDS or (not refresh and age < CACHE_SECONDS)):
-            return hit
-        data = _fetch_all()
-        _cache.update(data=data, at=time.time())
-        return data
+        state = _cache.get("state")
+        now = time.time()
+        full = (
+            state is None
+            or (refresh in (True, "all") and now - state["at"] >= MIN_REFRESH_SECONDS)
+            or (not refresh and now - state["at"] >= CACHE_SECONDS)
+        )
+        if full:
+            state = _fetch_all()
+            _cache["state"] = state
+        elif refresh == "listings" and now - state["listings_at"] >= LISTINGS_MIN_REFRESH_SECONDS:
+            _refresh_listings(state)
+        return _build(state)
+
+
+def recheck_listing(sku: str) -> dict:
+    """Asks Amazon about one listing now and updates the cached dashboard
+    with the answer. The result says whether its errors have cleared."""
+    row = seller_central.listing_item(sku)   # SellerCentralError if Amazon can't be reached
+    checked_at = _iso(time.time())
+    with _lock:
+        state = _cache.get("state")
+        if state is None:
+            state = _fetch_all()
+            _cache["state"] = state
+        lis = state["raw"].get("listings")
+        if lis is not None:
+            if any(li["sku"] == sku for li in lis):
+                state["raw"]["listings"] = [row if li["sku"] == sku else li for li in lis]
+            else:
+                state["raw"]["listings"] = lis + [row]
+        state["checked"][sku] = checked_at
+        data = _build(state)
+    errors = [i["message"] for i in row["issues"] if i["severity"] == "ERROR"]
+    data["recheck"] = {"sku": sku, "title": row["title"], "fixed": not errors, "errors": errors,
+                       "buyable": "BUYABLE" in row["status"], "checked_at": checked_at}
+    return data

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { getDashboard } from "../api";
+import { getDashboard, recheckListing } from "../api";
 import type { ApiError, DashBuy, DashboardData, DashStockRow } from "../types";
 
 // The Dashboard tab: the Brightside Google Sheet (buys, stock, profit) joined
@@ -66,6 +66,50 @@ export function BusinessDashboard({ onAuthLost }: { onAuthLost: () => void }) {
 
   useEffect(() => load(), []);
 
+  const [recheck, setRecheck] = useState<RecheckState>({ all: false, sku: null, fixed: [], still: {}, error: null });
+
+  function recheckFailed(err: unknown) {
+    const apiErr = err as ApiError;
+    if (apiErr.status === 401) {
+      onAuthLost();
+      return;
+    }
+    setRecheck((r) => ({ ...r, error: apiErr.message ?? "Couldn't reach Amazon" }));
+  }
+
+  // Re-reads every listing (and FBA stock) from Amazon, skipping the cache.
+  function recheckAll() {
+    const before = new Map((data?.amazon?.listing_problems ?? []).map((p) => [p.sku, p.title || p.sku]));
+    setRecheck((r) => ({ ...r, all: true, error: null }));
+    getDashboard("listings")
+      .then((d) => {
+        setData(d);
+        const still = new Set((d.amazon?.listing_problems ?? []).map((p) => p.sku));
+        const cleared = [...before].filter(([sku]) => !still.has(sku)).map(([, title]) => title);
+        setRecheck((r) => ({ ...r, fixed: [...cleared, ...r.fixed], still: {} }));
+      })
+      .catch(recheckFailed)
+      .finally(() => setRecheck((r) => ({ ...r, all: false })));
+  }
+
+  // Asks Amazon about one listing now.
+  function recheckOne(sku: string, title: string) {
+    setRecheck((r) => ({ ...r, sku, error: null }));
+    recheckListing(sku)
+      .then((d) => {
+        setData(d);
+        const res = d.recheck;
+        setRecheck((r) => {
+          const still = { ...r.still };
+          delete still[sku];
+          if (res && !res.fixed) still[sku] = res.checked_at;
+          return { ...r, fixed: res?.fixed ? [title || sku, ...r.fixed] : r.fixed, still };
+        });
+      })
+      .catch(recheckFailed)
+      .finally(() => setRecheck((r) => ({ ...r, sku: null })));
+  }
+
   if (loading) {
     return (
       <div className="card">
@@ -90,7 +134,7 @@ export function BusinessDashboard({ onAuthLost }: { onAuthLost: () => void }) {
       <Toolbar data={data} refreshing={refreshing} onRefresh={() => load(true)} />
       <SheetNotice data={data} />
       <Kpis data={data} />
-      <Attention data={data} />
+      <Attention data={data} recheck={recheck} onRecheckAll={recheckAll} onRecheckOne={recheckOne} />
       {data.sheet && <BuyList buys={data.sheet.buy_list} byStatus={data.sheet.by_status} />}
       {data.stock && <StockTable rows={data.stock} hasSheet={!!data.sheet} />}
       {data.orders && <Orders orders={data.orders} />}
@@ -199,20 +243,68 @@ function Kpis({ data }: { data: DashboardData }) {
   );
 }
 
-function Attention({ data }: { data: DashboardData }) {
+interface RecheckState {
+  all: boolean;                    // "Recheck with Amazon" running
+  sku: string | null;              // a single listing's Recheck running
+  fixed: string[];                 // titles that cleared while this page was open
+  still: Record<string, string>;   // sku -> when a single Recheck found it still failing
+  error: string | null;
+}
+
+function clock(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  const t = d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  if (d.toDateString() === new Date().toDateString()) return `today ${t}`;
+  return `${d.toLocaleDateString("en-GB", { day: "numeric", month: "short" })} ${t}`;
+}
+
+function Attention({
+  data,
+  recheck,
+  onRecheckAll,
+  onRecheckOne,
+}: {
+  data: DashboardData;
+  recheck: RecheckState;
+  onRecheckAll: () => void;
+  onRecheckOne: (sku: string, title: string) => void;
+}) {
   const flagged = (data.stock ?? []).filter((r) => r.flag && !(r.issues && r.flag.startsWith("Listing has")));
   const problems = data.amazon?.listing_problems ?? [];
   const todo = (data.stock ?? []).filter((r) => r.todo);
-  if (!flagged.length && !problems.length && !todo.length) return null;
+  const count = flagged.length + problems.length + todo.length;
+  if (!count && !recheck.fixed.length) return null;
   return (
     <section className="card dash-section">
-      <h2>
-        Needs attention <span className="count">{flagged.length + problems.length + todo.length}</span>
-      </h2>
+      <div className="attention-head">
+        <h2>
+          Needs attention <span className="count">{count}</span>
+        </h2>
+        <div className="attention-tools">
+          {data.listings_checked_at && (
+            <span className="muted small">Listings checked {clock(data.listings_checked_at)}</span>
+          )}
+          <button type="button" className="btn-secondary" onClick={onRecheckAll} disabled={recheck.all}>
+            {recheck.all ? "Checking…" : "Recheck with Amazon"}
+          </button>
+        </div>
+      </div>
+      {recheck.error && (
+        <p role="alert" className="attention-error">
+          {recheck.error}
+        </p>
+      )}
+      {recheck.fixed.map((t, n) => (
+        <p key={`fx-${n}`} className="attention-fixed">
+          ✓ Fixed: {t}. Amazon no longer reports an error.
+        </p>
+      ))}
       <ul className="attention-list">
         {problems.map((p) => (
           <li key={`p-${p.sku}`}>
             <span className="badge badge-reject">Listing error</span>
+            <span className={p.buyable ? "chip" : "chip chip-bad"}>{p.buyable ? "Still selling" : "Not buyable"}</span>
             <a href={sellerCentralUrl(p.sku)} target="_blank" rel="noreferrer">
               {p.title || p.sku}
             </a>
@@ -222,6 +314,24 @@ function Attention({ data }: { data: DashboardData }) {
                 {i.message}
               </div>
             ))}
+            <div className="attention-meta small">
+              {p.last_updated && <span>Last edited {clock(p.last_updated)}</span>}
+              <span>Checked {clock(p.checked_at)}</span>
+              <button
+                type="button"
+                className="link-btn"
+                disabled={recheck.sku === p.sku || recheck.all}
+                onClick={() => onRecheckOne(p.sku, p.title)}
+              >
+                {recheck.sku === p.sku ? "Checking…" : "Recheck"}
+              </button>
+            </div>
+            {recheck.still[p.sku] && (
+              <div className="small attention-still">
+                Amazon still reports this error. After an edit it can take a while, sometimes hours, before Amazon
+                rechecks the listing.
+              </div>
+            )}
           </li>
         ))}
         {flagged.map((r) => (

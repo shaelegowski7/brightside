@@ -144,11 +144,25 @@ export interface DashListingProblem {
   price: number | null;
   channel: string;
   status: string[];
+  buyable: boolean;
+  last_updated: string | null;   // when the listing was last changed on Amazon
+  checked_at: string;            // when we last asked Amazon about it
   issues: { severity: string; message: string }[];
+}
+
+export interface DashRecheck {
+  sku: string;
+  title: string;
+  fixed: boolean;
+  errors: string[];
+  buyable: boolean;
+  checked_at: string;
 }
 
 export interface DashboardData {
   generated_at: string;
+  listings_checked_at?: string;
+  recheck?: DashRecheck;
   sources: Record<string, DashSource>;
   sheet?: {
     kpis: {

@@ -51,9 +51,10 @@ export async function postScan(ean: string, buyPricePence: number): Promise<Scan
   return (await resp.json()) as ScanResponse;
 }
 
-// The Buys tab (app/buy_list.py). 422s carry a plain-English `detail`
-// (e.g. "A product name is needed"), shown as-is.
-async function _buysFetch<T>(path: string, init?: RequestInit): Promise<T> {
+// JSON calls for the Buys tab (app/buy_list.py) and the dashboard's listing
+// recheck. 422/502s carry a plain-English `detail` (e.g. "A product name is
+// needed"), shown as-is.
+async function _jsonFetch<T>(path: string, init?: RequestInit): Promise<T> {
   let resp: Response;
   try {
     resp = await fetch(`${API_BASE_URL}${path}`, {
@@ -73,27 +74,36 @@ async function _buysFetch<T>(path: string, init?: RequestInit): Promise<T> {
   return (await resp.json()) as T;
 }
 
+// Asks Amazon about one listing now; the reply is the whole updated
+// dashboard plus `recheck` saying whether its errors have cleared.
+export function recheckListing(sku: string): Promise<DashboardData> {
+  return _jsonFetch<DashboardData>("/dashboard/recheck-listing", { method: "POST", body: JSON.stringify({ sku }) });
+}
+
 export function getBuys(): Promise<BuysResponse> {
-  return _buysFetch<BuysResponse>("/buys.json");
+  return _jsonFetch<BuysResponse>("/buys.json");
 }
 
 export function addBuy(body: BuyCreate): Promise<DealItem> {
-  return _buysFetch<DealItem>("/buys", { method: "POST", body: JSON.stringify(body) });
+  return _jsonFetch<DealItem>("/buys", { method: "POST", body: JSON.stringify(body) });
 }
 
 export function updateBuy(
   id: number, patch: { status?: DealItemStatus; notes?: string; qty?: number },
 ): Promise<DealItem> {
-  return _buysFetch<DealItem>(`/buys/${id}`, { method: "PATCH", body: JSON.stringify(patch) });
+  return _jsonFetch<DealItem>(`/buys/${id}`, { method: "PATCH", body: JSON.stringify(patch) });
 }
 
 // The Dashboard tab: Google Sheet + Seller Central, cached server-side for
 // 10 minutes. refresh=true asks for a re-read (the server still limits that
 // to once a minute because of Amazon's Orders API rate).
-export async function getDashboard(refresh = false): Promise<DashboardData> {
+export async function getDashboard(refresh: boolean | "listings" = false): Promise<DashboardData> {
+  // "listings" re-reads only listings + FBA stock (Needs attention's
+  // "Recheck with Amazon"), which the server allows every 15 seconds.
+  const query = refresh === "listings" ? "?refresh=listings" : refresh ? "?refresh=true" : "";
   let resp: Response;
   try {
-    resp = await fetch(`${API_BASE_URL}/dashboard.json${refresh ? "?refresh=true" : ""}`, {
+    resp = await fetch(`${API_BASE_URL}/dashboard.json${query}`, {
       headers: await authHeader(),
     });
   } catch {

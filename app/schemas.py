@@ -88,3 +88,7 @@ class BuyUpdate(BaseModel):
     status: str | None = None   # new | buy | bought | bin
     notes: str | None = None
     qty: int | None = None
+
+
+class ListingRecheck(BaseModel):
+    sku: str
