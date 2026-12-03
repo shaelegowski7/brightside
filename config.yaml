@@ -16,6 +16,14 @@ keepa_cache:
   max_age_days: 7             # prices, sales, sellers, Amazon on the listing
   code_map_max_age_days: 60   # barcode -> ASIN matches, including "no match"
 
+# Business dashboard (GET /dashboard.json, the app's Dashboard tab). A Google
+# Sheet with a "Stock & Sales" tab can be read with a service account
+# (GOOGLE_SERVICE_ACCOUNT_JSON env var, sheet shared as Viewer; see
+# docs/DASHBOARD_SETUP.md). Left empty on 3 Dec 2026 (Shae: don't link the old
+# sheet for now), so the tab shows Seller Central data only.
+dashboard:
+  sheet_id: ""
+
 thresholds:
   min_roi: 0.10                # hard-reject below this (spec default: 30%; 10% from 2026-10-07)
   min_net_profit_pence: 80     # hard-reject below this (spec default: £3; £1 on 2026-10-06, 80p on 2026-10-07 on industry advice)

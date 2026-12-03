@@ -1,0 +1,573 @@
+import { useEffect, useMemo, useState } from "react";
+import { getDashboard } from "../api";
+import type { ApiError, DashBuy, DashboardData, DashStockRow } from "../types";
+
+// The Dashboard tab: the Brightside Google Sheet (buys, stock, profit) joined
+// to live Seller Central data (stock counts, listings, orders). Everything
+// comes from GET /dashboard.json -- see app/business_dashboard.py.
+
+const PIPELINE = ["Ordered", "In transit", "At home", "At Amazon"];
+
+const gbpFmt = new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" });
+function gbp(n: number | null | undefined): string {
+  return n === null || n === undefined ? "—" : gbpFmt.format(n);
+}
+function whole(n: number | null | undefined): string {
+  return n === null || n === undefined ? "—" : Math.round(n).toLocaleString("en-GB");
+}
+function pct(n: number | null | undefined): string {
+  return n === null || n === undefined ? "—" : `${(n * 100).toFixed(1)}%`;
+}
+function amazonUrl(asin: string): string {
+  return `https://www.amazon.co.uk/dp/${asin}`;
+}
+function sellerCentralUrl(sku: string): string {
+  return `https://sellercentral.amazon.co.uk/myinventory/inventory?searchTerm=${encodeURIComponent(sku)}`;
+}
+function timeAgo(iso: string): string {
+  const mins = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins} min ago`;
+  return new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+const SOURCE_LABELS: Record<string, string> = {
+  sheet: "Google Sheet",
+  inventory: "FBA stock",
+  listings: "Listings",
+  orders: "Orders",
+};
+
+export function BusinessDashboard({ onAuthLost }: { onAuthLost: () => void }) {
+  const [data, setData] = useState<DashboardData | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+
+  function load(refresh = false) {
+    if (refresh) setRefreshing(true);
+    else setLoading(true);
+    setError(null);
+    getDashboard(refresh)
+      .then(setData)
+      .catch((err: unknown) => {
+        const apiErr = err as ApiError;
+        if (apiErr.status === 401) {
+          onAuthLost();
+          return;
+        }
+        setError(apiErr.message ?? "Failed to load the dashboard");
+      })
+      .finally(() => {
+        setLoading(false);
+        setRefreshing(false);
+      });
+  }
+
+  useEffect(() => load(), []);
+
+  if (loading) {
+    return (
+      <div className="card">
+        <p className="muted">Loading the dashboard from the sheet and Seller Central…</p>
+      </div>
+    );
+  }
+
+  if (error || !data) {
+    return (
+      <div className="card">
+        <p role="alert">{error ?? "No data"}</p>
+        <button type="button" className="btn-secondary" onClick={() => load()}>
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="dash">
+      <Toolbar data={data} refreshing={refreshing} onRefresh={() => load(true)} />
+      <SheetNotice data={data} />
+      <Kpis data={data} />
+      <Attention data={data} />
+      {data.sheet && <BuyList buys={data.sheet.buy_list} byStatus={data.sheet.by_status} />}
+      {data.stock && <StockTable rows={data.stock} hasSheet={!!data.sheet} />}
+      {data.orders && <Orders orders={data.orders} />}
+      {data.sheet && data.sheet.monthly.length > 0 && <Monthly rows={data.sheet.monthly} />}
+      {data.sheet && data.sheet.suppliers.length > 0 && <Suppliers rows={data.sheet.suppliers} />}
+    </div>
+  );
+}
+
+function Toolbar({ data, refreshing, onRefresh }: { data: DashboardData; refreshing: boolean; onRefresh: () => void }) {
+  return (
+    <div className="dash-toolbar">
+      <div>
+        <h2 className="dash-title">Brightside dashboard</h2>
+        <div className="dash-sources">
+          {Object.entries(data.sources).map(([key, s]) => (
+            <span
+              key={key}
+              className={`source-chip ${s.ok ? (s.partial ? "is-partial" : "is-ok") : "is-error"}`}
+              title={s.ok ? `${s.rows ?? 0} rows${s.partial ? " (partial: Amazon rate limit)" : ""}` : s.error}
+            >
+              {s.ok ? "✓" : "!"} {SOURCE_LABELS[key] ?? key}
+            </span>
+          ))}
+          <span className="muted small">Updated {timeAgo(data.generated_at)}</span>
+        </div>
+      </div>
+      <button type="button" className="btn-secondary" onClick={onRefresh} disabled={refreshing}>
+        {refreshing ? "Refreshing…" : "Refresh"}
+      </button>
+    </div>
+  );
+}
+
+function SheetNotice({ data }: { data: DashboardData }) {
+  const s = data.sources.sheet;
+  if (!s || s.ok) return null;
+  return (
+    <div className="card notice">
+      <strong>The Google Sheet isn't connected yet.</strong>
+      <p className="small">{s.error}</p>
+      {s.share_with ? (
+        <p className="small">
+          Open the sheet → Share → add <code>{s.share_with}</code> as a <strong>Viewer</strong>, then press Refresh.
+        </p>
+      ) : (
+        <p className="small">
+          Until it is, the buy list, stock values and profit are hidden; Seller Central stock, listings and orders
+          below are live.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function Kpi({ label, value, sub, tone }: { label: string; value: string; sub?: string; tone?: "good" | "bad" }) {
+  return (
+    <div className="kpi">
+      <div className="kpi-label">{label}</div>
+      <div className={`kpi-value ${tone ? `tone-${tone}` : ""}`}>{value}</div>
+      {sub && <div className="kpi-sub">{sub}</div>}
+    </div>
+  );
+}
+
+function Kpis({ data }: { data: DashboardData }) {
+  const k = data.sheet?.kpis;
+  const a = data.amazon;
+  const o = data.orders;
+  return (
+    <div className="kpi-grid">
+      {k && (
+        <>
+          <Kpi
+            label="Profit on sales"
+            value={gbp(k.profit)}
+            sub={`${pct(k.roi)} ROI · ${pct(k.margin)} margin`}
+            tone={k.profit >= 0 ? "good" : "bad"}
+          />
+          <Kpi
+            label="After expenses"
+            value={gbp(k.net_profit)}
+            sub={`${gbp(k.expenses)} expenses`}
+            tone={k.net_profit >= 0 ? "good" : "bad"}
+          />
+          <Kpi label="Money in stock" value={gbp(k.stock_value)} sub={`${whole(k.units_in_stock)} units · ${k.open_buys} open buys`} />
+          <Kpi label="Sold to date" value={whole(k.units_sold)} sub={`${gbp(k.gross_sales)} gross · ${gbp(k.net_received)} net`} />
+        </>
+      )}
+      {a && (
+        <Kpi
+          label="At Amazon now"
+          value={whole(a.fulfillable)}
+          sub={`${whole(a.inbound)} inbound · ${whole(a.reserved)} reserved · ${a.skus_in_stock} SKUs`}
+        />
+      )}
+      {a && <Kpi label="Listings" value={whole(a.listings)} sub={`${a.listings_buyable} buyable · ${a.listing_problems.length} with errors`} />}
+      {o && (
+        <Kpi
+          label={`Orders, last ${o.days} days`}
+          value={whole(o.orders)}
+          sub={`${gbp(o.revenue)} · ${o.items} items · ${o.pending} to ship`}
+        />
+      )}
+    </div>
+  );
+}
+
+function Attention({ data }: { data: DashboardData }) {
+  const flagged = (data.stock ?? []).filter((r) => r.flag && !(r.issues && r.flag.startsWith("Listing has")));
+  const problems = data.amazon?.listing_problems ?? [];
+  const todo = (data.stock ?? []).filter((r) => r.todo);
+  if (!flagged.length && !problems.length && !todo.length) return null;
+  return (
+    <section className="card dash-section">
+      <h2>
+        Needs attention <span className="count">{flagged.length + problems.length + todo.length}</span>
+      </h2>
+      <ul className="attention-list">
+        {problems.map((p) => (
+          <li key={`p-${p.sku}`}>
+            <span className="badge badge-reject">Listing error</span>
+            <a href={sellerCentralUrl(p.sku)} target="_blank" rel="noreferrer">
+              {p.title || p.sku}
+            </a>
+            <span className="muted small"> · {p.sku}</span>
+            {p.issues.map((i, n) => (
+              <div key={n} className="small attention-detail">
+                {i.message}
+              </div>
+            ))}
+          </li>
+        ))}
+        {flagged.map((r) => (
+          <li key={`f-${r.asin}`}>
+            <span className="badge badge-flags">Stock mismatch</span>
+            <a href={amazonUrl(r.asin)} target="_blank" rel="noreferrer">
+              {r.title || r.asin}
+            </a>
+            <div className="small attention-detail">{r.flag}</div>
+          </li>
+        ))}
+        {todo.map((r) => (
+          <li key={`t-${r.asin}`}>
+            <span className="chip">To list</span>
+            <a href={amazonUrl(r.asin)} target="_blank" rel="noreferrer">
+              {r.title || r.asin}
+            </a>
+            <div className="small attention-detail">
+              {r.todo}: {whole(r.sheet_at_home)} at home, {whole(r.sheet_on_way)} on the way
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+interface BuyGroup {
+  key: string;
+  product: string;
+  asin: string;
+  status: string;
+  supplier: string;
+  units: number;
+  value: number;
+  cost: number | null;
+  refs: string[];
+  firstDate: string;
+}
+
+function groupBuys(buys: DashBuy[]): BuyGroup[] {
+  // The sheet has one row per unit for most buys (71 rows for one LEGO
+  // order), so identical rows are shown as one line with a count.
+  const groups = new Map<string, BuyGroup>();
+  for (const b of buys) {
+    const key = [b.asin, b.status, b.supplier, b.cost_per_unit, b.product].join("|");
+    const g = groups.get(key) ?? {
+      key,
+      product: b.product,
+      asin: b.asin,
+      status: b.status,
+      supplier: b.supplier,
+      units: 0,
+      value: 0,
+      cost: b.cost_per_unit,
+      refs: [],
+      firstDate: b.date,
+    };
+    g.units += b.units_left;
+    g.value += b.stock_value ?? (b.cost_per_unit ?? 0) * b.units_left;
+    g.refs.push(b.ref);
+    groups.set(key, g);
+  }
+  const order = (s: string) => {
+    const i = PIPELINE.indexOf(s);
+    return i < 0 ? 99 : i;
+  };
+  return [...groups.values()].sort((a, b) => order(a.status) - order(b.status) || b.value - a.value);
+}
+
+function refRange(refs: string[]): string {
+  return refs.length === 1 ? refs[0] : `${refs[0]} – ${refs[refs.length - 1]}`;
+}
+
+function BuyList({
+  buys,
+  byStatus,
+}: {
+  buys: DashBuy[];
+  byStatus: { status: string; buys: number; units_left: number; value: number }[];
+}) {
+  const [status, setStatus] = useState<string | null>(null);
+  const groups = useMemo(() => groupBuys(buys), [buys]);
+  const shown = status ? groups.filter((g) => g.status === status) : groups;
+  const stages = byStatus.filter((s) => s.units_left > 0);
+  return (
+    <section className="card dash-section">
+      <h2>Buy list: stock we've paid for and not sold</h2>
+      <div className="pipeline">
+        <button type="button" className={`stage ${status === null ? "active" : ""}`} onClick={() => setStatus(null)}>
+          <span className="stage-name">All</span>
+          <span className="stage-num">{whole(stages.reduce((n, s) => n + s.units_left, 0))}</span>
+        </button>
+        {stages.map((s) => (
+          <button
+            type="button"
+            key={s.status}
+            className={`stage ${status === s.status ? "active" : ""}`}
+            onClick={() => setStatus(status === s.status ? null : s.status)}
+          >
+            <span className="stage-name">{s.status}</span>
+            <span className="stage-num">{whole(s.units_left)}</span>
+            <span className="stage-sub">{gbp(s.value)}</span>
+          </button>
+        ))}
+      </div>
+      <div className="table-wrap">
+        <table className="dash-table">
+          <thead>
+            <tr>
+              <th>Product</th>
+              <th>Status</th>
+              <th className="num">Units</th>
+              <th className="num">Cost each</th>
+              <th className="num">Value</th>
+              <th>Supplier</th>
+              <th>Rows</th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((g) => (
+              <tr key={g.key}>
+                <td className="product-cell">
+                  {g.asin ? (
+                    <a href={amazonUrl(g.asin)} target="_blank" rel="noreferrer">
+                      {g.product}
+                    </a>
+                  ) : (
+                    g.product
+                  )}
+                </td>
+                <td>
+                  <span className={`status-pill status-${g.status.toLowerCase().replace(/\s+/g, "-")}`}>{g.status}</span>
+                </td>
+                <td className="num">{whole(g.units)}</td>
+                <td className="num">{gbp(g.cost)}</td>
+                <td className="num">{gbp(g.value)}</td>
+                <td className="nowrap">{g.supplier}</td>
+                <td className="muted small nowrap">{refRange(g.refs)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+function StockTable({ rows, hasSheet }: { rows: DashStockRow[]; hasSheet: boolean }) {
+  const [query, setQuery] = useState("");
+  const [onlyIssues, setOnlyIssues] = useState(false);
+  const q = query.trim().toLowerCase();
+  const shown = rows.filter(
+    (r) =>
+      (!onlyIssues || r.flag || r.todo) &&
+      (!q || r.title.toLowerCase().includes(q) || r.asin.toLowerCase().includes(q) || r.skus.some((s) => s.toLowerCase().includes(q))),
+  );
+  return (
+    <section className="card dash-section">
+      <h2>Stock counts{hasSheet ? ": sheet vs Amazon" : " at Amazon"}</h2>
+      <div className="table-tools">
+        <input
+          type="search"
+          placeholder="Search product, ASIN or SKU"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          aria-label="Search stock"
+        />
+        <label className="check">
+          <input type="checkbox" checked={onlyIssues} onChange={(e) => setOnlyIssues(e.target.checked)} /> Only problems
+        </label>
+        <span className="muted small">{shown.length} products</span>
+      </div>
+      <div className="table-wrap">
+        <table className="dash-table">
+          <thead>
+            <tr>
+              <th>Product</th>
+              {hasSheet && <th className="num" title="Sheet: units marked At Amazon / on the way / at home">Sheet</th>}
+              <th className="num" title="Amazon: available to buy">Available</th>
+              <th className="num" title="Amazon: on the way to or being checked in at Amazon">Inbound</th>
+              <th className="num" title="Amazon: reserved for orders or moving between warehouses">Reserved</th>
+              <th className="num">Price</th>
+              {hasSheet && <th className="num">Stock value</th>}
+              <th>Note</th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((r) => (
+              <tr key={r.asin} className={r.flag ? "row-flag" : r.todo ? "row-todo" : ""}>
+                <td className="product-cell">
+                  <a href={amazonUrl(r.asin)} target="_blank" rel="noreferrer">
+                    {r.title || r.asin}
+                  </a>
+                  <div className="muted small">
+                    {r.asin}
+                    {r.skus.length > 0 && ` · ${r.skus.join(", ")}`}
+                    {r.channel && ` · ${r.channel}`}
+                  </div>
+                </td>
+                {hasSheet && (
+                  <td className="num">
+                    {whole(r.sheet_at_amazon)}
+                    {(r.sheet_on_way > 0 || r.sheet_at_home > 0) && (
+                      <div className="muted small">
+                        +{whole(r.sheet_on_way)} way · {whole(r.sheet_at_home)} home
+                      </div>
+                    )}
+                  </td>
+                )}
+                <td className="num">
+                  {whole(r.fulfillable)}
+                  {r.fbm_quantity ? <div className="muted small">+{whole(r.fbm_quantity)} FBM</div> : null}
+                </td>
+                <td className="num">{whole(r.inbound)}</td>
+                <td className="num">{whole(r.reserved)}</td>
+                <td className="num">{gbp(r.price)}</td>
+                {hasSheet && <td className="num">{gbp(r.sheet_value)}</td>}
+                <td className="note-cell">{r.flag ?? r.todo ?? ""}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+function shortDate(iso: string): string {
+  return new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+}
+
+function Orders({ orders }: { orders: NonNullable<DashboardData["orders"]> }) {
+  const max = Math.max(1, ...orders.per_day.map((d) => d.revenue));
+  return (
+    <section className="card dash-section">
+      <h2>Orders, last {orders.days} days</h2>
+      <div className="order-stats">
+        <span>
+          <strong>{whole(orders.orders)}</strong> orders
+        </span>
+        <span>
+          <strong>{gbp(orders.revenue)}</strong> sales
+        </span>
+        <span>
+          <strong>{whole(orders.items)}</strong> items
+        </span>
+        <span>
+          {orders.fba} FBA · {orders.fbm} FBM
+        </span>
+        {orders.pending > 0 && <span className="tone-bad">{orders.pending} waiting to ship</span>}
+      </div>
+      <div className="bar-chart" role="img" aria-label={`Sales per day, peak ${gbp(max)}`}>
+        <div className="bars">
+          {orders.per_day.map((d) => (
+            <div
+              key={d.date}
+              className="bar"
+              style={{ height: `${Math.max((d.revenue / max) * 100, d.revenue > 0 ? 2 : 0)}%` }}
+              title={`${shortDate(d.date)}: ${d.orders} orders, ${gbp(d.revenue)}`}
+            />
+          ))}
+        </div>
+        <div className="bar-axis">
+          <span>{shortDate(orders.per_day[0]?.date ?? "")}</span>
+          <span className="muted small">peak day {gbp(max)}</span>
+          <span>{shortDate(orders.per_day[orders.per_day.length - 1]?.date ?? "")}</span>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function Monthly({ rows }: { rows: Record<string, string | number>[] }) {
+  const cols: [string, string][] = [
+    ["buys", "Buys"],
+    ["spent_on_stock", "Spent on stock"],
+    ["expenses", "Expenses"],
+    ["amazon_payout_received", "Amazon payout"],
+    ["net_cash", "Net cash"],
+    ["running_cash_position", "Running cash"],
+  ];
+  const money = (v: string | number | undefined) => (typeof v === "number" ? gbp(v) : "—");
+  return (
+    <section className="card dash-section">
+      <h2>Monthly cash</h2>
+      <div className="table-wrap">
+        <table className="dash-table">
+          <thead>
+            <tr>
+              <th>Month</th>
+              {cols.map(([, label]) => (
+                <th key={label} className="num">
+                  {label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows
+              .filter((r) => cols.some(([k]) => typeof r[k] === "number" && r[k] !== 0))
+              .map((r) => (
+                <tr key={String(r.month)}>
+                  <td>{String(r.month)}</td>
+                  {cols.map(([k]) => (
+                    <td key={k} className={`num ${typeof r[k] === "number" && (r[k] as number) < 0 ? "tone-bad" : ""}`}>
+                      {k === "buys" ? whole(typeof r[k] === "number" ? (r[k] as number) : null) : money(r[k])}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+function Suppliers({ rows }: { rows: { supplier: string; buys: number; spent: number; profit: number; units_sold: number }[] }) {
+  return (
+    <section className="card dash-section">
+      <h2>Suppliers</h2>
+      <div className="table-wrap">
+        <table className="dash-table">
+          <thead>
+            <tr>
+              <th>Supplier</th>
+              <th className="num">Rows</th>
+              <th className="num">Spent</th>
+              <th className="num">Units sold</th>
+              <th className="num">Profit</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((s) => (
+              <tr key={s.supplier}>
+                <td>{s.supplier}</td>
+                <td className="num">{whole(s.buys)}</td>
+                <td className="num">{gbp(s.spent)}</td>
+                <td className="num">{whole(s.units_sold)}</td>
+                <td className={`num ${s.profit < 0 ? "tone-bad" : ""}`}>{gbp(s.profit)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
