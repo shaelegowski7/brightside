@@ -146,7 +146,7 @@ def test_amazon_section_lists_only_error_problems():
 def test_orders_exclude_cancelled_and_fill_every_day():
     orders = _combined()["orders"]
     assert orders["orders"] == 2 and orders["cancelled"] == 1 and orders["revenue"] == 76.99
-    assert orders["pending"] == 1 and orders["fbm"] == 1
+    assert orders["to_ship"] == 1 and orders["fbm"] == 1
     assert len(orders["per_day"]) == 30 and orders["per_day"][-1] == {
         "date": "2026-12-02", "orders": 0, "items": 0, "revenue": 0.0}
     assert orders["per_day"][-2]["orders"] == 1 and orders["per_day"][-2]["revenue"] == 50.0
@@ -297,3 +297,69 @@ def test_recheck_endpoint(monkeypatch):
     assert resp.status_code == 502 and "Couldn't get" in resp.json()["detail"]
     assert client.get("/dashboard.json?refresh=listings", headers=AUTH_HEADERS).status_code == 200
     bd._cache.clear()
+
+
+def test_offer_row_leaves_out_our_offers_and_splits_fba_fbm():
+    from app import seller_central as sc
+    payload = {"ASIN": "b0x", "Summary": {
+        "NumberOfOffers": [{"condition": "new", "fulfillmentChannel": "Amazon", "OfferCount": 3},
+                           {"condition": "new", "fulfillmentChannel": "Merchant", "OfferCount": 2}],
+        "BuyBoxPrices": [{"condition": "New", "ListingPrice": {"Amount": 20.0}, "Shipping": {"Amount": 0}}]},
+        "Offers": [
+            {"SellerId": "ME", "IsFulfilledByAmazon": True, "ListingPrice": {"Amount": 18.0}, "Shipping": {"Amount": 0},
+             "IsBuyBoxWinner": True, "SubCondition": "new"},
+            {"SellerId": "S1", "IsFulfilledByAmazon": True, "ListingPrice": {"Amount": 19.5}, "Shipping": {"Amount": 0}},
+            {"SellerId": "S2", "IsFulfilledByAmazon": False, "ListingPrice": {"Amount": 15.0}, "Shipping": {"Amount": 2.99}},
+            {"SellerId": "S3", "IsFulfilledByAmazon": False, "ListingPrice": {"Amount": 12.0}, "Shipping": {"Amount": 0},
+             "SubCondition": "used"},
+        ]}
+    row = sc._offer_row(payload, "ME")
+    assert row == {"asin": "B0X", "lowest_fba": 19.5, "lowest_fbm": 17.99, "fba_offers": 3, "fbm_offers": 2,
+                   "buy_box": 20.0, "buy_box_ours": True}
+
+
+def test_lowest_prices_batches_20_and_waits_between_calls(monkeypatch):
+    from app import seller_central as sc, spapi_client
+    monkeypatch.setattr(sc, "_ids", lambda: ("ME", "MKT"))
+    sent, slept = [], []
+
+    def fake_post(path, body):
+        sent.append([r["uri"].split("/")[-2] for r in body["requests"]])
+        return {"responses": [{"status": {"statusCode": 200}, "body": {"payload": {"ASIN": a, "Offers": []}}}
+                              for a in sent[-1]]}
+    monkeypatch.setattr(spapi_client, "_post", fake_post)
+    page = sc.lowest_prices([f"B{n:09d}" for n in range(45)] + ["", None], sleep=slept.append)
+    assert [len(b) for b in sent] == [20, 20, 5] and len(page.rows) == 45
+    assert slept == [sc.PRICING_GAP_SECONDS] * 2
+
+
+def test_get_prices_fetches_in_background_and_caches(monkeypatch):
+    from app import seller_central as sc
+    _stub_amazon(monkeypatch, lambda: [_listing("A")])
+    calls = []
+    monkeypatch.setattr(sc, "lowest_prices", lambda asins: calls.append(list(asins)) or sc.Page(
+        [{"asin": a, "lowest_fba": 9.99, "lowest_fbm": None, "fba_offers": 1, "fbm_offers": 0,
+          "buy_box": 9.99, "buy_box_ours": False} for a in asins]))
+    monkeypatch.setattr(bd, "_start_price_fetch", bd._fetch_prices)       # run inline for the test
+    bd._prices.update(rows={}, at=0.0, running=False, error=None, partial=False)
+
+    first = bd.get_prices()
+    assert first["updating"] is True and first["prices"] == {}            # reply comes before the fetch lands
+    second = bd.get_prices()
+    assert second["updating"] is False and second["prices"]["B0A"]["lowest_fba"] == 9.99
+    assert calls == [["B0A"]]
+    bd.get_prices(refresh=True)                                            # under 2 minutes old: not refetched
+    assert len(calls) == 1
+    bd._prices.update(rows={}, at=0.0, running=False, error=None, partial=False)
+    bd._cache.clear()
+
+
+def test_to_ship_counts_only_unshipped_fbm_orders():
+    o = lambda status, channel: {"date": "2026-12-01", "status": status, "channel": channel, "items": 1, "total": 10.0}
+    orders = _combined(orders=[
+        o("Unshipped", "FBM"), o("PartiallyShipped", "FBM"),   # ours to post: counted
+        o("Pending", "FBM"),                                     # payment not confirmed yet
+        o("Shipped", "FBM"), o("Canceled", "FBM"),
+        o("Unshipped", "FBA"), o("Pending", "FBA"),              # Amazon ships these
+    ])["orders"]
+    assert orders["to_ship"] == 2

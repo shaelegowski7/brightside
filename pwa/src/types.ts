@@ -137,6 +137,27 @@ export interface DashStockRow {
   todo: string | null;
 }
 
+// Mirrors app/seller_central.py's _offer_row(): lowest New prices from
+// other sellers (ours left out), landed = item + delivery.
+export interface DashPrice {
+  asin: string;
+  lowest_fba: number | null;
+  lowest_fbm: number | null;
+  fba_offers: number;
+  fbm_offers: number;
+  buy_box: number | null;
+  buy_box_ours: boolean;
+}
+
+// GET /dashboard/prices.json
+export interface DashPrices {
+  prices: Record<string, DashPrice>;
+  checked_at: string | null;
+  updating: boolean;
+  partial: boolean;
+  error: string | null;
+}
+
 export interface DashListingProblem {
   sku: string;
   asin: string;
@@ -217,7 +238,7 @@ export interface DashboardData {
     revenue: number;
     fba: number;
     fbm: number;
-    pending: number;
+    to_ship: number;   // FBM orders still to post (Unshipped / PartiallyShipped)
     cancelled: number;
     per_day: { date: string; orders: number; items: number; revenue: number }[];
   };

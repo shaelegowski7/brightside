@@ -27,6 +27,8 @@ LISTINGS_MIN_REFRESH_SECONDS = 15
 # Sheet statuses, in the order stock moves through them.
 PIPELINE = ["Ordered", "In transit", "At home", "At Amazon"]
 CLOSED = {"sold out", "returned"}
+# Order statuses an FBM order still needs posting in.
+TO_SHIP_STATUSES = ("Unshipped", "PartiallyShipped")
 
 _cache: dict = {}
 _lock = threading.Lock()
@@ -208,7 +210,10 @@ def _orders_section(orders: list[dict], days: int, today: date) -> dict:
         "revenue": _sum(o["total"] for o in live),
         "fba": sum(1 for o in live if o["channel"] == "FBA"),
         "fbm": sum(1 for o in live if o["channel"] == "FBM"),
-        "pending": sum(1 for o in live if o["status"] in ("Pending", "Unshipped", "PartiallyShipped")),
+        # Only orders we have to post ourselves: FBM and not yet (fully)
+        # shipped. FBA orders are Amazon's to ship, and "Pending" means the
+        # buyer's payment isn't confirmed yet, so neither can be shipped.
+        "to_ship": sum(1 for o in live if o["channel"] == "FBM" and o["status"] in TO_SHIP_STATUSES),
         "cancelled": len(orders) - len(live),
         "per_day": [{"date": k, **v} for k, v in per_day.items()],
     }
@@ -358,3 +363,64 @@ def recheck_listing(sku: str) -> dict:
     data["recheck"] = {"sku": sku, "title": row["title"], "fixed": not errors, "errors": errors,
                        "buyable": "BUYABLE" in row["status"], "checked_at": checked_at}
     return data
+
+
+# Lowest FBA / FBM prices for the stock table. Amazon allows one 20-ASIN
+# batch every ~10 seconds, so ~120 products take about 90 seconds: too slow
+# for the main dashboard request. They're fetched in a background thread
+# instead; GET /dashboard/prices.json returns whatever is cached plus
+# `updating`, and the app polls until the fresh set lands.
+PRICE_CACHE_SECONDS = 1800
+PRICE_MIN_REFRESH_SECONDS = 120
+
+_prices: dict = {"rows": {}, "at": 0.0, "running": False, "error": None, "partial": False}
+_prices_lock = threading.Lock()
+
+
+def _dashboard_asins() -> list[str]:
+    state = _cache.get("state")
+    if state is None:
+        get_dashboard()
+        state = _cache["state"]
+    raw = state["raw"]
+    asins = {r.get("asin") for r in (raw.get("inventory") or [])}
+    asins |= {r.get("asin") for r in (raw.get("listings") or [])}
+    asins |= {b.asin for b in (raw.get("buys") or [])}
+    return sorted(a for a in asins if a)
+
+
+def _fetch_prices() -> None:
+    try:
+        page = seller_central.lowest_prices(_dashboard_asins())
+        with _prices_lock:
+            _prices.update(rows={r["asin"]: r for r in page.rows}, at=time.time(), partial=page.partial, error=None)
+    except Exception as e:   # a background thread: report it, never crash the server
+        print(f"[DASHBOARD] price fetch failed: {e}")
+        with _prices_lock:
+            _prices["error"] = str(e) or e.__class__.__name__
+    finally:
+        with _prices_lock:
+            _prices["running"] = False
+
+
+def _start_price_fetch() -> None:
+    threading.Thread(target=_fetch_prices, name="dashboard-prices", daemon=True).start()
+
+
+def get_prices(refresh: bool = False) -> dict:
+    """Cached lowest prices by ASIN. Starts a background fetch when there
+    are none yet, they're over PRICE_CACHE_SECONDS old, or `refresh` and
+    they're over PRICE_MIN_REFRESH_SECONDS old."""
+    with _prices_lock:
+        age = time.time() - _prices["at"]
+        stale = (not _prices["rows"] or age >= PRICE_CACHE_SECONDS
+                 or (refresh and age >= PRICE_MIN_REFRESH_SECONDS))
+        start = stale and not _prices["running"]
+        if start:
+            _prices["running"] = True
+            _prices["error"] = None
+        out = {"prices": dict(_prices["rows"]), "checked_at": _iso(_prices["at"]) if _prices["at"] else None,
+               "updating": _prices["running"], "partial": _prices["partial"], "error": _prices["error"]}
+    if start:
+        _start_price_fetch()
+    return out

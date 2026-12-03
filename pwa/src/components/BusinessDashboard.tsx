@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { dismissAttention, getDashboard, recheckListing, restoreAttention } from "../api";
-import type { ApiError, DashAttentionKind, DashBuy, DashboardData, DashDismissal, DashStockRow } from "../types";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { dismissAttention, getDashboard, getPrices, recheckListing, restoreAttention } from "../api";
+import type {
+  ApiError, DashAttentionKind, DashBuy, DashboardData, DashDismissal, DashPrice, DashPrices, DashStockRow,
+} from "../types";
 
 // The Dashboard tab: the Brightside Google Sheet (buys, stock, profit) joined
 // to live Seller Central data (stock counts, listings, orders). Everything
@@ -65,6 +67,33 @@ export function BusinessDashboard({ onAuthLost }: { onAuthLost: () => void }) {
   }
 
   useEffect(() => load(), []);
+
+  // Lowest prices load separately (the server needs ~90s to ask Amazon),
+  // polling every 8s while a fetch is running.
+  const [prices, setPrices] = useState<DashPrices | null>(null);
+  const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  function loadPrices(refresh = false) {
+    if (pollTimer.current) clearTimeout(pollTimer.current);
+    getPrices(refresh)
+      .then((p) => {
+        setPrices(p);
+        if (p.updating) pollTimer.current = setTimeout(() => loadPrices(), 8000);
+      })
+      .catch((err: unknown) => {
+        if ((err as ApiError).status === 401) onAuthLost();
+        else setPrices((cur) => ({ ...(cur ?? { prices: {}, checked_at: null, partial: false }), updating: false,
+          error: (err as ApiError).message ?? "Couldn't get prices" }));
+      });
+  }
+
+  useEffect(() => {
+    if (data && !prices) loadPrices();
+  }, [data]);
+
+  useEffect(() => () => {
+    if (pollTimer.current) clearTimeout(pollTimer.current);
+  }, []);
 
   const [recheck, setRecheck] = useState<RecheckState>({ all: false, sku: null, fixed: [], still: {}, error: null });
 
@@ -165,7 +194,9 @@ export function BusinessDashboard({ onAuthLost }: { onAuthLost: () => void }) {
         onRestore={restoreItem}
       />
       {data.sheet && <BuyList buys={data.sheet.buy_list} byStatus={data.sheet.by_status} />}
-      {data.stock && <StockTable rows={data.stock} hasSheet={!!data.sheet} />}
+      {data.stock && (
+        <StockTable rows={data.stock} hasSheet={!!data.sheet} prices={prices} onRefreshPrices={() => loadPrices(true)} />
+      )}
       {data.orders && <Orders orders={data.orders} />}
       {data.sheet && data.sheet.monthly.length > 0 && <Monthly rows={data.sheet.monthly} />}
       {data.sheet && data.sheet.suppliers.length > 0 && <Suppliers rows={data.sheet.suppliers} />}
@@ -265,7 +296,7 @@ function Kpis({ data }: { data: DashboardData }) {
         <Kpi
           label={`Orders, last ${o.days} days`}
           value={whole(o.orders)}
-          sub={`${gbp(o.revenue)} · ${o.items} items · ${o.pending} to ship`}
+          sub={`${gbp(o.revenue)} · ${o.items} items · ${o.to_ship} FBM to ship`}
         />
       )}
     </div>
@@ -620,13 +651,35 @@ function BuyList({
   );
 }
 
-function StockTable({ rows, hasSheet }: { rows: DashStockRow[]; hasSheet: boolean }) {
+// How far our price sits above the cheapest competitor on the same
+// channel (FBA vs FBA, FBM vs FBM). null when we hold the Buy Box, have
+// no price, or nobody else sells that way.
+function overLowest(r: DashStockRow, p: DashPrice | undefined): number | null {
+  if (!p || r.price === null || p.buy_box_ours) return null;
+  const low = r.channel === "FBM" ? p.lowest_fbm : p.lowest_fba;
+  return low !== null && r.price > low + 0.005 ? r.price - low : null;
+}
+
+function StockTable({
+  rows,
+  hasSheet,
+  prices,
+  onRefreshPrices,
+}: {
+  rows: DashStockRow[];
+  hasSheet: boolean;
+  prices: DashPrices | null;
+  onRefreshPrices: () => void;
+}) {
   const [query, setQuery] = useState("");
   const [onlyIssues, setOnlyIssues] = useState(false);
+  const [onlyOver, setOnlyOver] = useState(false);
   const q = query.trim().toLowerCase();
+  const priceOf = (asin: string) => prices?.prices[asin];
   const shown = rows.filter(
     (r) =>
       (!onlyIssues || r.flag || r.todo) &&
+      (!onlyOver || overLowest(r, priceOf(r.asin)) !== null) &&
       (!q || r.title.toLowerCase().includes(q) || r.asin.toLowerCase().includes(q) || r.skus.some((s) => s.toLowerCase().includes(q))),
   );
   return (
@@ -643,7 +696,24 @@ function StockTable({ rows, hasSheet }: { rows: DashStockRow[]; hasSheet: boolea
         <label className="check">
           <input type="checkbox" checked={onlyIssues} onChange={(e) => setOnlyIssues(e.target.checked)} /> Only problems
         </label>
+        <label className="check">
+          <input type="checkbox" checked={onlyOver} onChange={(e) => setOnlyOver(e.target.checked)} /> Above lowest price
+        </label>
         <span className="muted small">{shown.length} products</span>
+      </div>
+      <div className="price-status small">
+        {prices?.updating ? (
+          <span className="muted">Getting lowest prices from Amazon (about a minute and a half)…</span>
+        ) : prices?.checked_at ? (
+          <span className="muted">
+            Lowest prices from other sellers, checked {clock(prices.checked_at)}
+            {prices.partial ? " (some missing: Amazon rate limit)" : ""}
+          </span>
+        ) : null}
+        {prices?.error && <span className="tone-bad"> {prices.error}</span>}
+        <button type="button" className="link-btn" onClick={onRefreshPrices} disabled={!!prices?.updating}>
+          Refresh prices
+        </button>
       </div>
       <div className="table-wrap">
         <table className="dash-table">
@@ -654,7 +724,9 @@ function StockTable({ rows, hasSheet }: { rows: DashStockRow[]; hasSheet: boolea
               <th className="num" title="Amazon: available to buy">Available</th>
               <th className="num" title="Amazon: on the way to or being checked in at Amazon">Inbound</th>
               <th className="num" title="Amazon: reserved for orders or moving between warehouses">Reserved</th>
-              <th className="num">Price</th>
+              <th className="num">Our price</th>
+              <th className="num" title="Cheapest other seller using FBA, with delivery">Lowest FBA</th>
+              <th className="num" title="Cheapest other seller posting it themselves, with delivery">Lowest FBM</th>
               {hasSheet && <th className="num">Stock value</th>}
               <th>Note</th>
             </tr>
@@ -688,7 +760,7 @@ function StockTable({ rows, hasSheet }: { rows: DashStockRow[]; hasSheet: boolea
                 </td>
                 <td className="num">{whole(r.inbound)}</td>
                 <td className="num">{whole(r.reserved)}</td>
-                <td className="num">{gbp(r.price)}</td>
+                <PriceCells row={r} price={priceOf(r.asin)} loading={!prices || (prices.updating && !prices.checked_at)} />
                 {hasSheet && <td className="num">{gbp(r.sheet_value)}</td>}
                 <td className="note-cell">{r.flag ?? r.todo ?? ""}</td>
               </tr>
@@ -697,6 +769,30 @@ function StockTable({ rows, hasSheet }: { rows: DashStockRow[]; hasSheet: boolea
         </table>
       </div>
     </section>
+  );
+}
+
+function PriceCells({ row, price, loading }: { row: DashStockRow; price: DashPrice | undefined; loading: boolean }) {
+  const over = overLowest(row, price);
+  const offers = (n: number | undefined) =>
+    n ? <div className="muted small">{n === 1 ? "1 offer" : `${n} offers`}</div> : null;
+  const pending = loading ? "…" : "—";
+  return (
+    <>
+      <td className={`num ${over !== null ? "price-over" : ""}`}>
+        {gbp(row.price)}
+        {price?.buy_box_ours && <div className="small tone-good">Buy Box</div>}
+        {over !== null && <div className="small">+{gbp(over)} over</div>}
+      </td>
+      <td className="num">
+        {price ? gbp(price.lowest_fba) : pending}
+        {offers(price?.fba_offers)}
+      </td>
+      <td className="num">
+        {price ? gbp(price.lowest_fbm) : pending}
+        {offers(price?.fbm_offers)}
+      </td>
+    </>
   );
 }
 
@@ -722,7 +818,7 @@ function Orders({ orders }: { orders: NonNullable<DashboardData["orders"]> }) {
         <span>
           {orders.fba} FBA · {orders.fbm} FBM
         </span>
-        {orders.pending > 0 && <span className="tone-bad">{orders.pending} waiting to ship</span>}
+        {orders.to_ship > 0 && <span className="tone-bad">{orders.to_ship} FBM waiting to ship</span>}
       </div>
       <div className="bar-chart" role="img" aria-label={`Sales per day, peak ${gbp(max)}`}>
         <div className="bars">

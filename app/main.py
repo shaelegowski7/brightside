@@ -288,6 +288,15 @@ def dashboard_json(
     return {**business_dashboard.get_dashboard(refresh=mode), "dismissed": attention.list_dismissals(db)}
 
 
+@app.get("/dashboard/prices.json")
+def dashboard_prices(refresh: bool = False, _: auth.AuthedUser = Depends(auth.require_user)):
+    """Lowest FBA / FBM prices from other sellers for every product on the
+    dashboard, keyed by ASIN. Fetched in the background (about 90 seconds
+    for ~120 products) and cached for 30 minutes; `updating` is true while
+    a fetch is running, and the app polls until it's done."""
+    return business_dashboard.get_prices(refresh=refresh)
+
+
 @app.post("/dashboard/recheck-listing")
 def dashboard_recheck_listing(
     body: schemas.ListingRecheck, db: Session = Depends(get_db), _: auth.AuthedUser = Depends(auth.require_user)

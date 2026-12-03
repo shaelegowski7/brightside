@@ -1,6 +1,6 @@
 import { supabase } from "./supabaseClient";
 import type {
-  ApiError, BuyCreate, BuysResponse, CrawlStatus, DashAttentionKind, DashboardData, DashDismissal, DealItem,
+  ApiError, BuyCreate, BuysResponse, CrawlStatus, DashAttentionKind, DashboardData, DashDismissal, DashPrices, DealItem,
   DealItemStatus, ScanResponse,
 } from "./types";
 
@@ -73,6 +73,12 @@ async function _jsonFetch<T>(path: string, init?: RequestInit): Promise<T> {
     throw { status: resp.status, message: detail ?? `Server error (${resp.status})` } satisfies ApiError;
   }
   return (await resp.json()) as T;
+}
+
+// Lowest FBA / FBM prices for the stock table. The server fetches them in
+// the background (about 90 seconds); `updating` says one is running.
+export function getPrices(refresh = false): Promise<DashPrices> {
+  return _jsonFetch<DashPrices>(`/dashboard/prices.json${refresh ? "?refresh=true" : ""}`);
 }
 
 // Asks Amazon about one listing now; the reply is the whole updated
