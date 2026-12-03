@@ -188,6 +188,11 @@ BAD_LISTINGS = {
     "327399102532": "a Jabra QD-to-3.5mm cable (EAN 5706991005622) that matched the ASUS TUF 850W PSU B0BK541686 (28 Nov)",
     "327328710750": "VTech Kidizoom Duo 5.0 'Benelux Version', 'New But Packing Damaged': not the UK 507153 (28 Nov)",
     "860073389581": "regular Black Opium EDP 75ml, matched to Black Opium Illicit Green 75ml B09R29YM1G (28 Nov)",
+    "257873596339": "Hot Wheels City MEGA Garage (box photo, 40+ cars, 70cm) carrying the Ultimate Garage barcode GJL14 (30 Nov)",
+    "157378013796": "Hot Wheels City MEGA Garage carrying the Ultimate Garage barcode GJL14, sajijar0 (30 Nov)",
+    "407067494277": "LEGO 42204: 'Box torn' (30 Nov)",
+    "137901652738": "Logitech Crayon, anz-brands: 'box opened for photos' (30 Nov)",
+    "377657649750": "Ninja DZ300UK, techtrustcore: MPN 'DZ400UKREF, DZ300UK', as on the mawj_shop listing (30 Nov)",
 }
 # Sellers whose every listing is suspect, e.g. LEGO clones sold under LEGO titles.
 BAD_SELLERS = {
@@ -198,10 +203,13 @@ BAD_SELLERS = {
     "pakchau-27": "'LEGO 31136 (NEW & SEALED)' whose description calls it a 'BEAST KINGDOM toy': a clone (27 Nov)",
     "jeempo-75": "keeps listing the Venom bust (76356) under the Quinjet's set number 76325 (23 and 27 Nov)",
     "mati-2027": "'LEGO Botanicals Peace Lily 11504' that is 'a Led Lighting Kit only', no set (28 Nov)",
+    "bricksaretheway": "'Not Lego 75375': sells alternative-brand copies (30 Nov)",
 }
 YEAR = re.compile(r"\b20[1-3]\d\b")
 BAD = re.compile(
     r"damage|damaged|dent|crush|box wear|worn box|tatty|opened|open box|used|pre-?owned|minifig|instructions? only|"
+    # 30 Nov: "... Brick Set Not Lego 75375", "(not LEGO)", "Alt Brand", "Box torn"
+    r"\bnot lego\b|\balt(?:ernative)? brand\b|\btorn\b|"
     r"sticker|display (?:case|stand|frame)|light(?:ing)? kit|\bled\b|wall mount|bricks only|no box|without box|"
     r"incomplete|spares|for parts|compatible|\bmoc\b|unbranded|custom|replica|empty box|box only|faulty|"
     r"read desc|see desc|job lot|bundle|joblot|bulk|wholesale lot|polybag only|"

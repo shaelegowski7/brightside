@@ -35,6 +35,12 @@ from app.pricing.fees import SizeDims, build_fee_provider  # noqa: E402
 SCREEN_RATIO = 0.85   # Scan's price must be under this share of Amazon's 90-day price for a full check
 
 
+def _same_brand(scan: str, amazon: str | None) -> bool:
+    """True when either brand name contains the other, ignoring case, spaces and punctuation."""
+    a, b = (re.sub(r"[^a-z0-9]", "", (x or "").lower().replace("&", "and")) for x in (scan, amazon))
+    return not b or a in b or b in a
+
+
 def main() -> None:
     deals_path, cache_path, out_path = (Path(a) for a in sys.argv[1:4])
     db = SessionLocal()
@@ -69,7 +75,10 @@ def main() -> None:
                                          wait=True, progress_bar=False)
                     cache[d["mpn"]] = [x["asin"] for x in found if x.get("asin")]
                 else:
-                    cache[d["mpn"]] = client.product_finder({"partNumber": d["mpn"]}, domain=keepa_client.KEEPA_DOMAIN,
+                    query = {"partNumber": d["mpn"]}
+                    if d["mpn"].isdigit():   # number-only: other makers use the same number
+                        query["brand"] = [d["brand"]]
+                    cache[d["mpn"]] = client.product_finder(query, domain=keepa_client.KEEPA_DOMAIN,
                                                             wait=True, n_products=3) or []
             except Exception as e:
                 print("finder ERR", d["mpn"], e, flush=True)
@@ -106,6 +115,10 @@ def main() -> None:
             a = assess(p, db, keepa_client, candidate_finder, cost_breakdown, cfg, fees, SizeDims)
             d = todo[a["asin"]]
             cost = d["price"]
+            # A number-only part number (SteelSeries 62515, Rapoo 12593) also
+            # matches other makers' products, so the brands must agree.
+            if not _same_brand(d["brand"], a.get("brand")):
+                continue
 
             def prof(t):
                 return t + max(MIN_PROFIT, MIN_ROI * t) - cost if t else None
