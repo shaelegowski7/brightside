@@ -150,6 +150,19 @@ export interface DashListingProblem {
   issues: { severity: string; message: string }[];
 }
 
+// Mirrors app/attention.py's to_dict(): an item removed from Needs attention.
+export type DashAttentionKind = "listing_error" | "stock_mismatch" | "to_list";
+
+export interface DashDismissal {
+  id: number;
+  kind: DashAttentionKind;
+  key: string;          // SKU for a listing error, ASIN otherwise
+  signature: string;    // the problem's text when removed
+  title: string | null;
+  dismissed_by: string | null;
+  dismissed_at: string | null;
+}
+
 export interface DashRecheck {
   sku: string;
   title: string;
@@ -163,6 +176,7 @@ export interface DashboardData {
   generated_at: string;
   listings_checked_at?: string;
   recheck?: DashRecheck;
+  dismissed?: DashDismissal[];
   sources: Record<string, DashSource>;
   sheet?: {
     kpis: {

@@ -92,3 +92,14 @@ class BuyUpdate(BaseModel):
 
 class ListingRecheck(BaseModel):
     sku: str
+
+
+class AttentionDismiss(BaseModel):
+    kind: str        # listing_error | stock_mismatch | to_list
+    key: str         # SKU for a listing error, ASIN otherwise
+    signature: str   # the problem's text now; a different problem later shows again
+    title: str | None = None
+
+
+class AttentionRestore(BaseModel):
+    id: int

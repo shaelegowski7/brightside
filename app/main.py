@@ -10,7 +10,7 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from . import auth, business_dashboard, buy_list, crawl_runner, dashboard, models, monitoring, purchases, scan, schemas
+from . import attention, auth, business_dashboard, buy_list, crawl_runner, dashboard, models, monitoring, purchases, scan, schemas
 from .config import get_config, get_settings
 from .database import engine, get_db
 from .decision.engine import DecisionConfig
@@ -275,7 +275,9 @@ def update_buy(
 
 
 @app.get("/dashboard.json")
-def dashboard_json(refresh: str = "", _: auth.AuthedUser = Depends(auth.require_user)):
+def dashboard_json(
+    refresh: str = "", db: Session = Depends(get_db), _: auth.AuthedUser = Depends(auth.require_user)
+):
     """The PWA's Dashboard tab: the Brightside Google Sheet joined to live
     Seller Central stock, listings and orders (app/business_dashboard.py).
     Cached for 10 minutes; ?refresh=true re-reads (at most once a minute),
@@ -283,17 +285,45 @@ def dashboard_json(refresh: str = "", _: auth.AuthedUser = Depends(auth.require_
     Each source reports its own ok/error, so a sheet that isn't shared yet
     still leaves the Seller Central sections working."""
     mode: bool | str = "listings" if refresh == "listings" else refresh.lower() in ("true", "1", "all")
-    return business_dashboard.get_dashboard(refresh=mode)
+    return {**business_dashboard.get_dashboard(refresh=mode), "dismissed": attention.list_dismissals(db)}
 
 
 @app.post("/dashboard/recheck-listing")
-def dashboard_recheck_listing(body: schemas.ListingRecheck, _: auth.AuthedUser = Depends(auth.require_user)):
+def dashboard_recheck_listing(
+    body: schemas.ListingRecheck, db: Session = Depends(get_db), _: auth.AuthedUser = Depends(auth.require_user)
+):
     """The Needs attention section's per-listing Recheck: asks Amazon about
     one SKU now and returns the updated dashboard plus `recheck` (fixed or not)."""
     try:
-        return business_dashboard.recheck_listing(body.sku)
+        data = business_dashboard.recheck_listing(body.sku)
     except business_dashboard.seller_central.SellerCentralError as e:
         raise HTTPException(status_code=502, detail=str(e))
+    return {**data, "dismissed": attention.list_dismissals(db)}
+
+
+@app.post("/dashboard/dismiss")
+def dashboard_dismiss(
+    body: schemas.AttentionDismiss, db: Session = Depends(get_db), user: auth.AuthedUser = Depends(auth.require_user)
+):
+    """Removes an item from Needs attention for everyone (app/attention.py)."""
+    try:
+        attention.dismiss(db, kind=body.kind, key=body.key, signature=body.signature, title=body.title,
+                          user_email=user.email)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    return {"dismissed": attention.list_dismissals(db)}
+
+
+@app.post("/dashboard/restore")
+def dashboard_restore(
+    body: schemas.AttentionRestore, db: Session = Depends(get_db), _: auth.AuthedUser = Depends(auth.require_user)
+):
+    """Puts a removed item back on Needs attention."""
+    try:
+        attention.restore(db, body.id)
+    except attention.DismissalNotFound as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    return {"dismissed": attention.list_dismissals(db)}
 
 
 @app.get("/health")

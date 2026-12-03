@@ -455,3 +455,21 @@ class DealItem(Base):
     created_by = Column(String, nullable=True)   # user email; null for the scanner
     status_changed_at = Column(DateTime(timezone=True), default=utcnow)
     status_changed_by = Column(String, nullable=True)
+
+
+class AttentionDismissal(Base):
+    """An item someone removed from the Dashboard's Needs attention list
+    (app/attention.py). Shared by everyone using the app, so it records who
+    removed it and when. `signature` is the problem's text at the time
+    (e.g. Amazon's error messages): if the problem changes to something
+    new, it shows again. Restoring deletes the row."""
+
+    __tablename__ = "attention_dismissals"
+
+    id = Column(Integer, primary_key=True, index=True)
+    kind = Column(String, nullable=False)        # 'listing_error' | 'stock_mismatch' | 'to_list'
+    item_key = Column(String, nullable=False)    # SKU for a listing error, ASIN otherwise
+    signature = Column(String, nullable=False)
+    title = Column(String, nullable=True)
+    dismissed_by = Column(String, nullable=True)   # user email
+    dismissed_at = Column(DateTime(timezone=True), default=utcnow)

@@ -1,6 +1,7 @@
 import { supabase } from "./supabaseClient";
 import type {
-  ApiError, BuyCreate, BuysResponse, CrawlStatus, DashboardData, DealItem, DealItemStatus, ScanResponse,
+  ApiError, BuyCreate, BuysResponse, CrawlStatus, DashAttentionKind, DashboardData, DashDismissal, DealItem,
+  DealItemStatus, ScanResponse,
 } from "./types";
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL as string;
@@ -78,6 +79,18 @@ async function _jsonFetch<T>(path: string, init?: RequestInit): Promise<T> {
 // dashboard plus `recheck` saying whether its errors have cleared.
 export function recheckListing(sku: string): Promise<DashboardData> {
   return _jsonFetch<DashboardData>("/dashboard/recheck-listing", { method: "POST", body: JSON.stringify({ sku }) });
+}
+
+// Removes an item from Needs attention for everyone (app/attention.py), or
+// puts one back. Both reply with the full current list of removals.
+export function dismissAttention(body: {
+  kind: DashAttentionKind; key: string; signature: string; title: string | null;
+}): Promise<{ dismissed: DashDismissal[] }> {
+  return _jsonFetch("/dashboard/dismiss", { method: "POST", body: JSON.stringify(body) });
+}
+
+export function restoreAttention(id: number): Promise<{ dismissed: DashDismissal[] }> {
+  return _jsonFetch("/dashboard/restore", { method: "POST", body: JSON.stringify({ id }) });
 }
 
 export function getBuys(): Promise<BuysResponse> {
