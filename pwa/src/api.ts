@@ -1,5 +1,5 @@
 import { supabase } from "./supabaseClient";
-import type { ApiError, ConfirmedDeal, CrawlStatus, ScanResponse } from "./types";
+import type { ApiError, ConfirmedDeal, CrawlStatus, DashboardData, ScanResponse } from "./types";
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL as string;
 
@@ -62,6 +62,26 @@ export async function getConfirmedDeals(): Promise<ConfirmedDeal[]> {
     throw { status: resp.status, message: `Server error (${resp.status})` } satisfies ApiError;
   }
   return (await resp.json()) as ConfirmedDeal[];
+}
+
+// The Dashboard tab: Google Sheet + Seller Central, cached server-side for
+// 10 minutes. refresh=true asks for a re-read (the server still limits that
+// to once a minute because of Amazon's Orders API rate).
+export async function getDashboard(refresh = false): Promise<DashboardData> {
+  let resp: Response;
+  try {
+    resp = await fetch(`${API_BASE_URL}/dashboard.json${refresh ? "?refresh=true" : ""}`, {
+      headers: await authHeader(),
+    });
+  } catch {
+    throw { status: 0, message: "Network error -- check your connection" } satisfies ApiError;
+  }
+
+  if (resp.status === 401 || resp.status === 403) throw await handleAuthFailure(resp.status);
+  if (!resp.ok) {
+    throw { status: resp.status, message: `Server error (${resp.status})` } satisfies ApiError;
+  }
+  return (await resp.json()) as DashboardData;
 }
 
 async function _crawlFetch(path: string, init?: RequestInit): Promise<CrawlStatus & { started?: boolean }> {

@@ -53,3 +53,117 @@ export interface ConfirmedDeal {
   ts: string | null;
   amazon_url: string | null;
 }
+
+// Mirrors app/business_dashboard.py's combine() output (GET /dashboard.json).
+// Each section is absent when its source isn't connected or failed; the
+// `sources` map says which and why.
+export interface DashSource {
+  ok: boolean;
+  error?: string;
+  rows?: number;
+  partial?: boolean;
+  share_with?: string | null;
+}
+
+export interface DashBuy {
+  ref: string;
+  date: string;
+  supplier: string;
+  brand: string;
+  product: string;
+  asin: string;
+  sku: string;
+  status: string;
+  units_bought: number;
+  units_sold: number;
+  units_left: number;
+  cost_per_unit: number | null;
+  total_cost: number | null;
+  stock_value: number | null;
+  profit: number | null;
+  notes: string;
+}
+
+export interface DashStockRow {
+  asin: string;
+  title: string;
+  brand: string;
+  skus: string[];
+  sheet_left: number;
+  sheet_at_amazon: number;
+  sheet_on_way: number;
+  sheet_at_home: number;
+  sheet_value: number;
+  cost_per_unit: number | null;
+  fulfillable: number;
+  inbound: number;
+  reserved: number;
+  unfulfillable: number;
+  amazon_total: number;
+  price: number | null;
+  channel: string;
+  listing_status: string[];
+  issues: number;
+  fbm_quantity?: number | null;
+  flag: string | null;
+  todo: string | null;
+}
+
+export interface DashListingProblem {
+  sku: string;
+  asin: string;
+  title: string;
+  price: number | null;
+  channel: string;
+  status: string[];
+  issues: { severity: string; message: string }[];
+}
+
+export interface DashboardData {
+  generated_at: string;
+  sources: Record<string, DashSource>;
+  sheet?: {
+    kpis: {
+      units_in_stock: number;
+      stock_value: number;
+      open_buys: number;
+      units_sold: number;
+      gross_sales: number;
+      amazon_fees: number;
+      net_received: number;
+      cost_of_sold: number;
+      profit: number;
+      expenses: number;
+      net_profit: number;
+      roi: number | null;
+      margin: number | null;
+    };
+    by_status: { status: string; buys: number; units_left: number; value: number }[];
+    suppliers: { supplier: string; buys: number; spent: number; profit: number; units_sold: number }[];
+    buy_list: DashBuy[];
+    monthly: Record<string, string | number>[];
+    expense_count: number;
+  };
+  amazon?: {
+    fulfillable: number;
+    inbound: number;
+    reserved: number;
+    unfulfillable: number;
+    skus_in_stock: number;
+    listings: number;
+    listings_buyable: number;
+    listing_problems: DashListingProblem[];
+  };
+  orders?: {
+    days: number;
+    orders: number;
+    items: number;
+    revenue: number;
+    fba: number;
+    fbm: number;
+    pending: number;
+    cancelled: number;
+    per_day: { date: string; orders: number; items: number; revenue: number }[];
+  };
+  stock?: DashStockRow[];
+}

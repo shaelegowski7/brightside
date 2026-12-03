@@ -6,6 +6,7 @@ import { Scanner } from "./components/Scanner";
 import { PriceEntry } from "./components/PriceEntry";
 import { VerdictView } from "./components/VerdictView";
 import { ConfirmedDeals } from "./components/ConfirmedDeals";
+import { BusinessDashboard } from "./components/BusinessDashboard";
 import { LoginForm } from "./components/Auth/LoginForm";
 import { MfaEnroll } from "./components/Auth/MfaEnroll";
 import { MfaChallenge } from "./components/Auth/MfaChallenge";
@@ -19,7 +20,7 @@ type Stage =
   | { name: "result"; result: ScanResponse }
   | { name: "error"; message: string; ean: string };
 
-type View = "scan" | "deals";
+type View = "scan" | "deals" | "dashboard";
 
 // Mandatory MFA -- no state here ever renders the app shell below aal2.
 // A fresh account (zero verified TOTP factors) goes through enrollment;
@@ -153,6 +154,9 @@ export function App() {
           <button type="button" className={view === "deals" ? "active" : ""} onClick={() => setView("deals")}>
             Green Deals
           </button>
+          <button type="button" className={view === "dashboard" ? "active" : ""} onClick={() => setView("dashboard")}>
+            Dashboard
+          </button>
         </nav>
         <div className="header-actions">
           <button type="button" className="btn-secondary" onClick={() => setChangingPassword(true)}>
@@ -163,9 +167,11 @@ export function App() {
           </button>
         </div>
       </header>
-      <main className="app-main">
+      <main className={view === "dashboard" && !changingPassword ? "app-main app-main-wide" : "app-main"}>
         {changingPassword ? (
           <ChangePassword onDone={() => setChangingPassword(false)} />
+        ) : view === "dashboard" ? (
+          <BusinessDashboard onAuthLost={onAuthLost} />
         ) : view === "deals" ? (
           <ConfirmedDeals onAuthLost={onAuthLost} />
         ) : (

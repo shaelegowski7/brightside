@@ -10,7 +10,7 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from . import auth, crawl_runner, dashboard, models, monitoring, purchases, scan, schemas
+from . import auth, business_dashboard, crawl_runner, dashboard, models, monitoring, purchases, scan, schemas
 from .config import get_config, get_settings
 from .database import engine, get_db
 from .decision.engine import DecisionConfig
@@ -236,6 +236,16 @@ async def crawl_ws(websocket: WebSocket):
             await asyncio.sleep(poll_interval)
     except WebSocketDisconnect:
         pass
+
+
+@app.get("/dashboard.json")
+def dashboard_json(refresh: bool = False, _: auth.AuthedUser = Depends(auth.require_user)):
+    """The PWA's Dashboard tab: the Brightside Google Sheet joined to live
+    Seller Central stock, listings and orders (app/business_dashboard.py).
+    Cached for 10 minutes; ?refresh=true re-reads (at most once a minute).
+    Each source reports its own ok/error, so a sheet that isn't shared yet
+    still leaves the Seller Central sections working."""
+    return business_dashboard.get_dashboard(refresh=refresh)
 
 
 @app.get("/health")
