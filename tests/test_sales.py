@@ -24,7 +24,8 @@ def _report(*rows: dict) -> str:
 def _line(oid="203-1", item="71", status="Shipped", channel="Amazon", price="21.39", qty="1",
           when="2026-12-01T10:00:00+00:00", asin="B0LEGO0001", **extra):
     return {"amazon-order-id": oid, "purchase-date": when, "last-updated-date": when, "order-status": status,
-            "fulfillment-channel": channel, "product-name": "LEGO Privet Drive", "sku": "LEGO-PD", "asin": asin,
+            "fulfillment-channel": channel, "sales-channel": "Amazon.co.uk", "product-name": "LEGO Privet Drive",
+            "sku": "LEGO-PD", "asin": asin,
             "item-status": status, "quantity": qty, "currency": "GBP", "item-price": price, "ship-city": "Leeds",
             "ship-postal-code": "LS1", "is-business-order": "false", "order-item-id": item, **extra}
 
@@ -42,6 +43,56 @@ def test_parse_report_keeps_sales_fields_and_drops_addresses():
     assert b["channel"] == "FBM" and b["item_price"] is None and b["quantity"] == 2
     assert b["promo_discount"] == -250 and b["shipping_price"] == 399
     assert not any("city" in k or "postal" in k for k in a)
+
+
+def test_parse_report_uses_the_orders_api_status_words():
+    rows = sales.parse_report(_report(
+        _line(oid="a", item="1", status="Cancelled", price="50.00", qty="0"),
+        _line(oid="b", item="2", status="Shipped - Delivered to Buyer", channel="Merchant"),
+        _line(oid="c", item="3", status="Shipped - Waiting for Pick Up", channel="Merchant"),
+        _line(oid="d", item="4", status="Pending"),
+    ))
+    assert [r["order_status"] for r in rows] == ["Canceled", "Shipped", "Shipped", "Pending"]
+    assert rows[0]["sales_channel"] == "Amazon.co.uk"
+
+
+def test_sales_leave_out_cancelled_and_other_marketplaces(db_session, monkeypatch):
+    # Until 4 Dec 2026 the explorer's total was above Seller Central's:
+    # cancelled orders that still carried a price, and an Amazon.fr order
+    # (in euros) counted as pounds.
+    sales.upsert(db_session, sales.parse_report(_report(
+        _line(oid="a", item="1", price="21.39"),
+        _line(oid="b", item="2", status="Cancelled", price="99.00", qty="0"),
+        _line(oid="c", item="3", price="10.00", **{"sales-channel": "Amazon.fr", "currency": "EUR"}),
+    )))
+    stored = db_session.query(models.SalesItem).filter_by(order_id="b").one()
+    stored.order_status = "Cancelled"            # as rows were stored before 4 Dec
+    db_session.commit()
+    monkeypatch.setattr(sales, "get_config", lambda: {"vat_registered": False})
+    items = sales.list_sales(db_session)["items"]
+    assert [i["order_id"] for i in items] == ["a", "b"]
+    assert items[1]["status"] == "Canceled"
+    live = sum(i["price"] for i in items if i["status"] != "Canceled")
+    assert live == 21.39
+
+
+def test_rows_without_a_marketplace_trigger_one_full_reread(db_session):
+    now = datetime(2026, 12, 4, tzinfo=timezone.utc)
+    sales.upsert(db_session, sales.parse_report(_report(_line(oid="old", item="9"), _line(oid="gone", item="8"))))
+    db_session.query(models.SalesItem).update({"sales_channel": None})   # as after migration 0020
+    db_session.commit()
+    asked = []
+
+    def fetch(start, end):
+        asked.append((start, end))
+        return _report(_line(oid="old", item="9", status="Shipped")) if len(asked) == 1 else _report()
+    sales.sync(db_session, now=now, fetch=fetch)
+    assert len(asked) == 3                                        # full walk back, not the 35-day re-read
+    got = {r.order_id: r.sales_channel for r in db_session.query(models.SalesItem)}
+    assert got == {"old": "Amazon.co.uk", "gone": ""}            # unseen rows marked, so it happens once
+    asked.clear()
+    sales.sync(db_session, now=now, fetch=lambda s, e: asked.append((s, e)) or _report())
+    assert [(e - s).days for s, e in asked] == [30, 5]
 
 
 def test_upsert_updates_status_instead_of_duplicating(db_session):
@@ -95,7 +146,8 @@ def test_estimate_fees_one_call_per_asin_and_price(db_session, monkeypatch):
         _line(oid="c", item="3", price="42.78", qty="2"),             # same unit price: same group
         _line(oid="d", item="4", price="25.00", channel="Merchant", asin="B0FBM00001"),
         _line(oid="e", item="5", price="", status="Pending"),          # no price yet: skipped
-        _line(oid="f", item="6", price="21.39", status="Canceled"),    # cancelled: skipped
+        _line(oid="f", item="6", price="21.39", status="Cancelled"),   # cancelled (report spelling): skipped
+        _line(oid="g", item="7", price="10.00", **{"sales-channel": "Amazon.fr", "currency": "EUR"}),  # not UK: skipped
     )))
     calls = []
 

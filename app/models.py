@@ -491,11 +491,14 @@ class SalesItem(Base):
     order_status = Column(String, nullable=True)
     item_status = Column(String, nullable=True)
     channel = Column(String, nullable=True)            # 'FBA' | 'FBM'
+    # Marketplace the order was placed on ('Amazon.co.uk', 'Amazon.fr', ...;
+    # '' when Amazon didn't say). NULL means the row predates this column.
+    sales_channel = Column(String, nullable=True)
     sku = Column(String, nullable=True)
     asin = Column(String, nullable=True, index=True)
     title = Column(String, nullable=True)
     quantity = Column(Integer, nullable=False, default=0)
-    item_price = Column(Integer, nullable=True)        # pence, whole line
+    item_price = Column(Integer, nullable=True)        # pence, whole line, in the marketplace's currency
     shipping_price = Column(Integer, nullable=True)    # pence
     promo_discount = Column(Integer, nullable=True)    # pence, item + shipping promotions as reported
     is_business = Column(Boolean, nullable=True)
