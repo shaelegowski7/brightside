@@ -9,11 +9,20 @@ are ignored). Amazon only fills it for up to ~30 days per request (a
 
 Sync (in a background thread, started by GET /sales.json when the data is
 over SYNC_EVERY_SECONDS old):
-- first time (table empty): walk back 30 days at a time until two windows
-  in a row are empty (history started 13 Sep 2026), capped at MAX_BACKFILL_WINDOWS
+- first time (table empty), or when rows predate the sales_channel column:
+  walk back 30 days at a time until two windows in a row are empty (history
+  started 13 Sep 2026), capped at MAX_BACKFILL_WINDOWS
 - after that: re-read the last RESYNC_DAYS, so pending orders become shipped
   or cancelled and late ones land
 Rows are upserted on Amazon's order-item-id.
+
+Sales are Amazon.co.uk only, to match Seller Central's UK sales figure:
+orders from other marketplaces (an Amazon.fr order fulfilled from UK
+stock, in euros) are stored but left out of list_sales. Statuses are
+re-spelt to the Orders API's words: the report says "Cancelled" and
+"Shipped - Delivered to Buyer" where the explorer expects "Canceled" and
+"Shipped" (until 4 Dec 2026 cancelled orders that kept a price were
+counted as sales).
 """
 from __future__ import annotations
 
@@ -41,6 +50,7 @@ SYNC_EVERY_SECONDS = 1800
 MIN_REFRESH_SECONDS = 120
 POLL_SECONDS = 8
 MAX_WAIT_SECONDS = 600
+UK_CHANNEL = "Amazon.co.uk"
 
 
 class SalesSyncError(Exception):
@@ -102,6 +112,25 @@ def _date(v: str | None) -> datetime | None:
         return None
 
 
+def _status(raw: str | None) -> str | None:
+    """The report's status words in the Orders API's spelling (Canceled,
+    Shipped, Pending, Unshipped, PartiallyShipped), which the explorer uses."""
+    s = (raw or "").strip()
+    if not s:
+        return None
+    low = s.lower()
+    if low in ("cancelled", "canceled"):
+        return "Canceled"
+    if low.startswith("shipped"):     # "Shipped - Delivered to Buyer", "Shipped - Picked Up", ...
+        return "Shipped"
+    return s
+
+
+def _is_uk(r: models.SalesItem) -> bool:
+    # NULL / '': marketplace unknown (rows from before it was stored), kept.
+    return r.sales_channel in (None, "", UK_CHANNEL)
+
+
 def parse_report(text: str) -> list[dict]:
     rows = []
     for r in csv.DictReader(io.StringIO(text), delimiter="\t"):
@@ -115,9 +144,10 @@ def parse_report(text: str) -> list[dict]:
             "order_id": oid,
             "purchase_date": when,
             "last_updated": _date(r.get("last-updated-date")),
-            "order_status": (r.get("order-status") or "").strip() or None,
-            "item_status": (r.get("item-status") or "").strip() or None,
+            "order_status": _status(r.get("order-status")),
+            "item_status": _status(r.get("item-status")),
             "channel": "FBA" if (r.get("fulfillment-channel") or "").strip() == "Amazon" else "FBM",
+            "sales_channel": (r.get("sales-channel") or "").strip(),
             "sku": (r.get("sku") or "").strip() or None,
             "asin": (r.get("asin") or "").strip().upper() or None,
             "title": (r.get("product-name") or "").strip() or None,
@@ -153,7 +183,9 @@ def sync(db: Session, *, now: datetime | None = None, fetch=None) -> int:
     """One sync pass (see module docstring). Returns rows written."""
     fetch = fetch or fetch_report
     now = now or (datetime.now(timezone.utc) - timedelta(minutes=3))
-    if db.query(models.SalesItem.id).first() is None:
+    empty = db.query(models.SalesItem.id).first() is None
+    stale = db.query(models.SalesItem.id).filter(models.SalesItem.sales_channel.is_(None)).first() is not None
+    if empty or stale:
         written, empty_run, end = 0, 0, now
         for _ in range(MAX_BACKFILL_WINDOWS):
             start = end - timedelta(days=WINDOW_DAYS)
@@ -163,6 +195,11 @@ def sync(db: Session, *, now: datetime | None = None, fetch=None) -> int:
             if empty_run >= 2:
                 break
             end = start
+        # Rows no report returned stay unknown ('') so this full re-read
+        # happens once, not on every sync.
+        db.query(models.SalesItem).filter(models.SalesItem.sales_channel.is_(None)).update(
+            {"sales_channel": ""}, synchronize_session=False)
+        db.commit()
         return written
     written, end = 0, now
     start_limit = now - timedelta(days=RESYNC_DAYS)
@@ -218,21 +255,24 @@ def _iso(ts: float) -> str | None:
 
 
 def list_sales(db: Session) -> dict:
-    """Every order line, oldest first, plus product titles by ASIN (sent
-    once rather than on every line). Money in pounds."""
+    """Every Amazon.co.uk order line, oldest first, plus product titles by
+    ASIN (sent once rather than on every line). Money in pounds."""
     rows = db.query(models.SalesItem).order_by(models.SalesItem.purchase_date).all()
     vat_mult = 1.0 if get_config().get("vat_registered") else 1.2
     products: dict[str, str] = {}
     items = []
     for r in rows:
+        if not _is_uk(r):
+            continue
         key = r.asin or r.sku or ""
         if key and r.title and key not in products:
             products[key] = r.title
         items.append({
             "order_id": r.order_id,
             "date": r.purchase_date.isoformat() if r.purchase_date else None,
-            "status": r.order_status,
-            "item_status": r.item_status,
+            # Re-spelt here too, for rows stored before parse_report did it.
+            "status": _status(r.order_status),
+            "item_status": _status(r.item_status),
             "channel": r.channel,
             "sku": r.sku,
             "asin": key,
@@ -269,7 +309,7 @@ def estimate_fees(db: Session, *, sleep=time.sleep) -> int:
     retry_before = utcnow() - timedelta(hours=FEE_RETRY_HOURS)
     lines = [
         r for r in db.query(models.SalesItem).filter(models.SalesItem.est_referral_fee.is_(None))
-        if r.item_price and r.quantity > 0 and r.asin and r.order_status != "Canceled"
+        if r.item_price and r.quantity > 0 and r.asin and _status(r.order_status) != "Canceled" and _is_uk(r)
         and (r.fees_checked_at is None or _aware(r.fees_checked_at) < retry_before)
     ]
     groups: dict[tuple[str, int], list[models.SalesItem]] = {}
