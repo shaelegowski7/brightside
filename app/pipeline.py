@@ -118,7 +118,7 @@ def process_deal(db: Session, raw: RawDeal, decision_cfg: DecisionConfig, fee_pr
     deal.status = "resolved"
     db.commit()
 
-    if resolved.html and not _price_is_sane(resolved.html, deal.buy_price, app_cfg):
+    if resolved.html and not _price_is_sane(resolved.html, deal.buy_price, app_cfg, resolved.final_url):
         deal.status = "price_sanity_reject"
         db.commit()
         print(f"[PIPELINE] {raw.url}: buy price {deal.buy_price}p implausible vs page's own listed price, dropping")
@@ -377,7 +377,7 @@ def _ping_unmatched_signal(db: Session, deal: models.Deal) -> None:
     db.commit()
 
 
-def _price_is_sane(html: str, buy_price_pence: int, app_cfg: dict) -> bool:
+def _price_is_sane(html: str, buy_price_pence: int, app_cfg: dict, url: str | None = None) -> bool:
     """Fix Build Guide phase 1: reject a scraped/parsed buy price that's
     implausibly low vs the retailer page's own listed price (JSON-LD
     offers.price) -- catches regex/parse mis-fires (e.g. a stray spec
@@ -385,7 +385,7 @@ def _price_is_sane(html: str, buy_price_pence: int, app_cfg: dict) -> bool:
     show up as a fake mega-ROI. Passes (returns True) whenever there's no
     page price to check against -- this is a sanity check on a value we do
     have, not a second match-confidence gate."""
-    page_price = jsonld.extract_price_pence(html)
+    page_price = jsonld.extract_price_pence(html, url)
     min_ratio = (app_cfg.get("price_sanity") or {}).get("min_page_price_ratio")
     if not page_price or not min_ratio:
         return True
