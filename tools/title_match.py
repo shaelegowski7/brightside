@@ -76,8 +76,10 @@ def set_corpus(names: list[str]) -> None:
 
 
 def distinctive(name: str) -> list[str]:
-    return [w for w in keywords(name) if _DF.get(w) == 1 and not w.isdigit() and len(w) >= 4
-            and w not in PLATFORMS]
+    # Digits count when they're 3+ long: "007" (First Light) is what separates
+    # one limited-edition DualSense from another (5 Dec: it matched Ghost of Yotei).
+    return [w for w in keywords(name) if _DF.get(w) == 1 and w not in PLATFORMS
+            and (len(w) >= 3 if w.isdigit() else len(w) >= 4)]
 
 
 def score(name: str, title: str) -> float:
