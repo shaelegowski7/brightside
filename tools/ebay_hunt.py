@@ -134,6 +134,8 @@ REJECTED = {
     "B0G44WMYL7": "Barbie Pets Skate and Run Brunette Doll: APPROVAL_REQUIRED (12 Nov)",
     "B0G21TMWS8": "Squishmallows Original 12-inch Gio the Grey Spec: APPROVAL_REQUIRED (12 Nov)",
     "B0BCWV6H3B": "FireAngel FA3820 twin pack: every eBay barcode hit is a single alarm (19 and 22 Nov)",
+    "B0CPN9X2KL": "Exploding Kittens Danger Danger: restricted in SellerAmp (3 Dec)",
+    "B0BSHZ9TGW": "Thames & Kosmos LOTR Adventure to Mount Doom: restricted (before 4 Dec)",
 }
 # eBay listings already opened and found to be something else. Dropped so they
 # stop costing a Keepa check each day. (The product itself is still searched.)
