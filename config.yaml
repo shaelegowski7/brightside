@@ -154,6 +154,13 @@ hukd:
     - "Joybuy"
     - "Amazon"
 
+# tools/daily_scan.py. ebay_lane: cloud = the Railway cron service
+# (deploy/cloud-ebay-scan/) runs the eBay lane every morning, and the laptop's
+# run skips it and pulls the results into the vault instead. laptop = the
+# laptop runs it, as before 12 Dec 2026.
+daily_scan:
+  ebay_lane: cloud
+
 decision:
   inbound_shipping_pence: 40   # spec default £0.40/unit
   # Units in a typical order. Storage months = order_units / our share of

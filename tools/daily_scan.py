@@ -2,7 +2,7 @@
 one summary note in the Obsidian vault.
 
     python tools/daily_scan.py [--date YYYY-MM-DD] [--extras wide,lowvol,lego | --no-extras]
-                               [--only ebay,deals,lego] [--summary-only]
+                               [--only ebay,deals,lego] [--summary-only] [--cloud]
 
 Three lanes run at the same time, each a chain of the existing tools:
 
@@ -27,6 +27,13 @@ deals to check and new HotUKDeals posts that mention an approved brand.
 --summary-only rewrites README.md from the files already there. The note also
 lists the 15-20 products closest to being buys (Shae, 5 Dec: after every
 scan); --closest FILE... prints that table for a one-off scan's output.
+
+Cloud (12 Dec 2026, so the laptop needn't be on): the Railway cron service
+runs `--cloud --only ebay` at 08:15 UTC (deploy/cloud-ebay-scan/README.md). It copies
+earlier days' files down from the database (tools/scan_sync.py), runs the eBay
+lane, saves the results back and posts the buys to Discord. With config.yaml
+daily_scan.ebay_lane: cloud, the laptop's run skips the eBay lane unless
+--only names it, and first pulls the cloud's results into the vault.
 """
 import argparse
 import html
@@ -43,7 +50,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-SCANS = Path(r"C:\Users\shael\brainz\Projects\Brightside\Scans")
+SCANS = Path(os.environ.get("BRIGHTSIDE_SCANS_DIR") or r"C:\Users\shael\brainz\Projects\Brightside\Scans")
 APPROVED = SCANS / "2026-10-30-oa-criteria" / "approved_brands.json"
 WIDE = SCANS / "2026-11-17-ebay-hunt" / "wide.json"
 LOW_VOLUME = SCANS / "2026-11-28-ebay-hunt" / "low_volume.json"
@@ -133,6 +140,14 @@ def ebay_lane(run: Run, extras: set[str]) -> None:
     if toy_brands and not (T / "toy_brands.json").exists():
         (T / "toy_brands.json").write_bytes(toy_brands.read_bytes())
 
+    # Products we've already sold, first, so the quota can't run out before them
+    # (5 Dec 2026: 19 of our 45 sold products had never been searched on eBay).
+    # --unconfirmed-demand: our own sales are the demand evidence Keepa lacks.
+    run.step("winners", [tool("winners_list.py"), T / "winners.json"])
+    if (T / "winners.json").exists():
+        run.step("ebay_hunt_winners", [tool("ebay_hunt.py"), T / "ebay_hunt_winners.json", T / "winners.json",
+                                       "--unconfirmed-demand"])
+
     run.step("stockouts", [tool("stockout_finder.py"), APPROVED, T / "stockouts.json", 300, *known("stockouts.json")])
     if toy_brands:
         excl = ["--exclude", T / "stockouts.json"] if (T / "stockouts.json").exists() else []
@@ -151,7 +166,7 @@ def ebay_lane(run: Run, extras: set[str]) -> None:
     from tools.ebay_hunt import REJECTED
     rows = {}
     prev = [latest(run, n) for n in ("ebay_hunt.json", "ebay_hunt_wide.json")]
-    for f in [T / "ebay_hunt.json", T / "ebay_hunt_wide.json", *[p for p in prev if p]]:
+    for f in [T / "ebay_hunt_winners.json", T / "ebay_hunt.json", T / "ebay_hunt_wide.json", *[p for p in prev if p]]:
         for r in load(f):
             if r.get("pass") and r.get("target") and r["asin"] not in REJECTED and not r.get("demand_unconfirmed"):
                 rows.setdefault(r["asin"], r)
@@ -203,7 +218,9 @@ def cell(s: str) -> str:
     return re.sub(r"\s+", " ", html.unescape(s or "").replace("|", "/")).strip()
 
 
-def ebay_section(run: Run) -> list[str]:
+def ebay_finds(run: Run) -> list[dict]:
+    """Today's eBay buys and window bets, the best listing per product, most
+    profit first. Shared by the vault note and the Discord post."""
     from tools.ebay_hunt import REJECTED   # turned down since the hunt ran
     seen = set()
     for f in recent_ebay_outputs(run, SEEN_DAYS, today_too=False):
@@ -211,13 +228,14 @@ def ebay_section(run: Run) -> list[str]:
             for e in r.get("ebay") or []:
                 seen.add(str(e.get("item")))
     best = {}
-    for f in ("ebay_hunt.json", "ebay_hunt_wide.json", "ebay_hunt_kw.json", "ebay_hunt_lowvol.json"):
+    for f in ("ebay_hunt_winners.json", "ebay_hunt.json", "ebay_hunt_wide.json", "ebay_hunt_kw.json",
+              "ebay_hunt_lowvol.json"):
         for r in load(run.out / f):
             if (r.get("verdict") in ("BUY", "BUY?") and (r.get("listing") or {}).get("total")
                     and r["asin"] not in REJECTED):
                 if r["asin"] not in best or r["profit"] > best[r["asin"]]["profit"]:
                     best[r["asin"]] = r
-    safe, window = [], []
+    finds = []
     for r in best.values():
         lst = r["listing"]
         cost = lst["total"]
@@ -232,7 +250,16 @@ def ebay_section(run: Run) -> list[str]:
             notes.append("dangerous goods")
         if lst.get("condition_note"):
             notes.append(cell(lst["condition_note"])[:60])
-        new = "repeat" if str(e.get("item")) in seen else "**new**"
+        finds.append({"r": r, "cost": cost, "e": e, "window": is_window, "seller": seller, "notes": notes,
+                      "new": str(e.get("item")) not in seen})
+    return sorted(finds, key=lambda f: -f["r"]["profit"])
+
+
+def ebay_section(run: Run) -> list[str]:
+    safe, window = [], []
+    for f in ebay_finds(run):
+        r, cost, e, seller, notes, is_window = f["r"], f["cost"], f["e"], f["seller"], f["notes"], f["window"]
+        new = "**new**" if f["new"] else "repeat"
         name = cell(r.get("title"))[:60]
         row = (f"| {new} | {name} | [£{cost / 100:.2f}]({e.get('url')}) | {g(r['profit'])} ({r['roi']:.0%}) | "
                f"{r.get('monthly') or 0:.0f}/mo | {cell(seller)} | {links(r['asin'], cost)} |")
@@ -240,19 +267,19 @@ def ebay_section(run: Run) -> list[str]:
             loss = prof(r.get("safe_max") or 0, cost)
             row += f" {g(loss)} | {r.get('amazon_bb_pct') or 0:.0f}% |"
         row += f" {'; '.join(notes)} |"
-        (window if is_window else safe).append((r["profit"], row))
+        (window if is_window else safe).append(row)
     out = ["## eBay", ""]
     head = "| | Product | eBay (delivered) | Profit (ROI) | Sales | Seller | Check |"
     if safe:
         out += ["### Buys", "", head + " Notes |", "|---|---|---|---|---|---|---|---|"]
-        out += [r for _, r in sorted(safe, reverse=True)]
+        out += safe
     else:
         out += ["No safe buys."]
     if window:
         out += ["", "### Window bets (profit only while Amazon is out of stock)", "",
                 head + " If Amazon restocks | Amazon's buy-box share (90 days) | Notes |",
                 "|---|---|---|---|---|---|---|---|---|---|"]
-        out += [r for _, r in sorted(window, reverse=True)]
+        out += window
     return out + [""]
 
 
@@ -367,10 +394,10 @@ def _near_miss(r: dict, src: str, slugs: dict) -> dict | None:
             "tier": tier, "fix": fix, "monthly": r.get("monthly") or 0, "drops": drops, "src": src}
 
 
-def closest(sources: list[tuple[str, list]], slugs: dict | None = None, limit: int = CLOSE_LIMIT) -> list[str]:
-    """Markdown: the products nearest to being buys. Tier 0 fails only on
-    Keepa's missing sales figure (SellerAmp can settle it), tier 1 passes every
-    rule but is a little over the max, tier 2 is cheap enough but fails a rule."""
+def closest_rows(sources: list[tuple[str, list]], slugs: dict | None = None, limit: int = CLOSE_LIMIT) -> list[dict]:
+    """The products nearest to being buys. Tier 0 fails only on Keepa's
+    missing sales figure (SellerAmp can settle it), tier 1 passes every rule
+    but is a little over the max, tier 2 is cheap enough but fails a rule."""
     best = {}
     for src, rows in sources:
         for r in rows:
@@ -386,7 +413,12 @@ def closest(sources: list[tuple[str, list]], slugs: dict | None = None, limit: i
     # Up to half from each actionable group, then fill from whatever is left.
     rows = by_tier[0][:limit // 2] + by_tier[1][:limit // 2]
     rest = by_tier[0][limit // 2:] + by_tier[1][limit // 2:] + by_tier[2]
-    rows += rest[:max(0, limit - len(rows))]
+    return rows + rest[:max(0, limit - len(rows))]
+
+
+def closest(sources: list[tuple[str, list]], slugs: dict | None = None, limit: int = CLOSE_LIMIT) -> list[str]:
+    """Markdown table of closest_rows()."""
+    rows = closest_rows(sources, slugs, limit)
     out = [f"## Closest to buys ({len(rows)})", ""]
     if not rows:
         return out + ["None.", ""]
@@ -400,19 +432,24 @@ def closest(sources: list[tuple[str, list]], slugs: dict | None = None, limit: i
 
 
 def closest_section(run: Run) -> list[str]:
+    return closest(*_closest_sources(run))
+
+
+def _closest_sources(run: Run) -> tuple[list, dict]:
     slugs = {}
     if (run.out / "lego_com.txt").exists():
         for line in open(run.out / "lego_com.txt", encoding="utf-8"):
             p = line.rstrip("\n").split("|")
             if len(p) >= 8:
                 slugs[p[0]] = p[7]
-    files = ("ebay_hunt.json", "ebay_hunt_wide.json", "ebay_hunt_kw.json", "ebay_hunt_lowvol.json",
-             "deals_v2.json", "lego_com_check.json")
-    return closest([(f, load(run.out / f)) for f in files], slugs)
+    files = ("ebay_hunt_winners.json", "ebay_hunt.json", "ebay_hunt_wide.json", "ebay_hunt_kw.json",
+             "ebay_hunt_lowvol.json", "deals_v2.json", "lego_com_check.json")
+    return [(f, load(run.out / f)) for f in files], slugs
 
 
 def write_summary(run: Run, extras: set[str], lanes: list[str]) -> None:
-    calls = load(ROOT / "ebay_calls.json") or {}
+    # The cloud run leaves its own count in the day's folder.
+    calls = load(run.out / "ebay_calls.json") or load(ROOT / "ebay_calls.json") or {}
     # A later run of one lane (e.g. --only deals) keeps the other lanes' steps.
     rerun = {s["step"] for s in run.steps}
     steps = [s for s in load(run.out / "steps.json") if s["step"] not in rerun] + run.steps
@@ -433,13 +470,120 @@ def write_summary(run: Run, extras: set[str], lanes: list[str]) -> None:
     run.log(f"summary written: {run.out / 'README.md'}")
 
 
+# ---------------------------------------------------------------- cloud
+
+DISCORD_DESC = 3900   # Discord caps an embed's description at 4,096 characters
+DISCORD_CLOSEST = 10
+
+
+def _sa(asin: str, cost: int) -> str:
+    return (f"[SellerAmp](https://sas.selleramp.com/sas/lookup?search_term={asin}&asin={asin}"
+            f"&sas_cost_price={cost / 100:.2f})")
+
+
+def _embed(title: str, lines: list[str], colour: int) -> dict:
+    desc, shown = "", 0
+    for ln in lines:
+        if len(desc) + len(ln) + 60 > DISCORD_DESC:
+            break
+        desc += ln + "\n"
+        shown += 1
+    if shown < len(lines):
+        desc += f"…and {len(lines) - shown} more in the vault note."
+    return {"title": title, "description": desc or "None.", "color": colour}
+
+
+def discord_embeds(run: Run) -> list[dict]:
+    """The eBay buys, window bets and closest misses, as Discord embeds. Every
+    line carries the listing and a SellerAmp link with the delivered cost."""
+    finds = ebay_finds(run)
+    buys, bets = [f for f in finds if not f["window"]], [f for f in finds if f["window"]]
+
+    def line(f: dict, window: bool) -> str:
+        r, cost, e = f["r"], f["cost"], f["e"]
+        name = cell(r.get("title"))[:55]
+        money = (f"**{g(r['profit'])}** while Amazon is out, {g(prof(r.get('safe_max') or 0, cost))} if it restocks"
+                 if window else f"**{g(r['profit'])}** ({r['roi']:.0%})")
+        extra = "; ".join(["new" if f["new"] else "repeat", *f["notes"]])
+        return (f"{money} · {name} · [eBay £{cost / 100:.2f}]({e.get('url')}) · {_sa(r['asin'], cost)} · "
+                f"{r.get('monthly') or 0:.0f}/mo · {extra}")
+
+    near = closest_rows(*_closest_sources(run), limit=DISCORD_CLOSEST)
+    near_lines = [f"{cell(n['name'])[:55]} · £{n['cost'] / 100:.2f} vs max {g(n['max'])} · {n['fix']} · "
+                  + (f"[{cell(n['shop'])}]({n['url']})" if n["url"] else cell(n["shop"]))
+                  + f" · {_sa(n['asin'], n['cost'])}" for n in near]
+    failed = [s for s in run.steps if s["status"] != "ok"]
+    head = f"eBay scan, {run.day:%a %d %b}: {len(buys)} buy{'s' * (len(buys) != 1)}, {len(bets)} window bet{'s' * (len(bets) != 1)}"
+    if failed:
+        head += " (failed: " + ", ".join(s["step"] for s in failed) + ")"
+    return [_embed(head, [line(f, False) for f in buys], 0x2E7D32),
+            _embed("Window bets (pay only while Amazon is out of stock)", [line(f, True) for f in bets], 0xF9A825),
+            _embed("Closest to buys", near_lines, 0x546E7A)]
+
+
+def post_discord(run: Run) -> None:
+    from app.discord_notifier import send_ping
+    url = os.environ.get("DISCORD_WEBHOOK_URL")
+    if not url:
+        run.log("no DISCORD_WEBHOOK_URL, nothing posted")
+        return
+    sent = sum(send_ping(url, e) for e in discord_embeds(run))
+    run.log(f"posted {sent} Discord messages")
+
+
+def ebay_lane_in_cloud() -> bool:
+    from app.config import get_config
+    return ((get_config().get("daily_scan") or {}).get("ebay_lane")) == "cloud"
+
+
+def _from_steps(steps: list[dict]) -> tuple[list[str], set[str]]:
+    """Lanes and extras a day's note covers, from the steps that ran (cloud and laptop)."""
+    names = {s["step"] for s in steps}
+    lanes = [lane for lane, hit in (("ebay", any(n.startswith(("winners", "stockouts", "toys_", "ebay_")) for n in names)),
+                                    ("deals", any(n.startswith(("crawl_", "deals_v2", "hukd_")) for n in names)),
+                                    ("lego", any(n.startswith("lego_com") for n in names))) if hit]
+    extras = {x for x, n in (("wide", "ebay_hunt_wide"), ("lowvol", "ebay_hunt_lowvol"), ("lego", "lego_com_fetch"))
+              if n in names}
+    return lanes, extras
+
+
+def rebuild_summary(day: date) -> None:
+    """Rewrites one day's README.md from its files (after a cloud pull)."""
+    out = SCANS / f"{day}-daily"
+    run = Run(day, out)
+    lanes, extras = _from_steps(load(out / "steps.json"))
+    write_summary(run, extras, lanes)
+
+
+def pull_cloud(run: Run) -> None:
+    """Laptop: the cron scan's results for the last week into the vault.
+    Never stops the run: a database hiccup just means no cloud results."""
+    try:
+        from tools import scan_sync
+        db = scan_sync.open_db()
+        try:
+            days = scan_sync.laptop_pull(db, SCANS, run.day)
+        finally:
+            db.close()
+    except Exception as e:
+        run.log(f"cloud pull failed: {type(e).__name__}: {e}")
+        return
+    run.log(f"cloud results pulled for {', '.join(map(str, days)) or 'no new days'}")
+    for d in days:
+        if d != run.day:
+            rebuild_summary(d)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--date", type=date.fromisoformat, default=date.today())
     ap.add_argument("--extras", help="comma list of wide,lowvol,lego to run today instead of the weekday's own")
     ap.add_argument("--no-extras", action="store_true")
-    ap.add_argument("--only", default="ebay,deals,lego")
+    ap.add_argument("--only", help="comma list of ebay,deals,lego (default all; the laptop leaves out ebay "
+                                   "when config.yaml daily_scan.ebay_lane is cloud)")
     ap.add_argument("--summary-only", action="store_true")
+    ap.add_argument("--cloud", action="store_true",
+                    help="Railway cron: files from and back to the database, buys posted to Discord")
     ap.add_argument("--closest", nargs="+", type=Path, metavar="JSON",
                     help="print the closest-to-buys table for any scan outputs (one-off scans) and exit")
     args = ap.parse_args()
@@ -453,13 +597,30 @@ def main() -> None:
                         slugs[p[0]] = p[7]
         print("\n".join(closest([(p.name, load(p)) for p in args.closest], slugs)))
         return
+    db = None
+    if args.cloud:
+        from tools import scan_sync
+        SCANS.mkdir(parents=True, exist_ok=True)
+        db = scan_sync.open_db()
+        n = scan_sync.cloud_pull(db, SCANS, ROOT)
     out = SCANS / f"{args.date}-daily"
     out.mkdir(parents=True, exist_ok=True)
     run = Run(args.date, out)
+    if args.cloud:
+        run.log(f"cloud: {n} files from the database")
+    elif not args.summary_only:
+        pull_cloud(run)
     extras = set(args.extras.split(",")) if args.extras else EXTRAS_BY_DAY.get(args.date.weekday(), set())
     extras = set() if args.no_extras else extras
-    lanes = [x for x in args.only.split(",") if x in ("ebay", "deals", "lego") and (x != "lego" or "lego" in extras)]
-    if not args.summary_only:
+    only = args.only.split(",") if args.only else ["ebay", "deals", "lego"]
+    if not args.only and not args.cloud and ebay_lane_in_cloud():
+        only.remove("ebay")
+        run.log("eBay lane runs on Railway (config.yaml daily_scan.ebay_lane: cloud), skipped here")
+    lanes = [x for x in only if x in ("ebay", "deals", "lego") and (x != "lego" or "lego" in extras)]
+    if args.summary_only:
+        if not args.only:
+            lanes, extras = _from_steps(load(out / "steps.json"))
+    else:
         run.log(f"daily scan {args.date}: lanes {lanes}, extras {sorted(extras)}")
         jobs = {"ebay": lambda: ebay_lane(run, extras), "deals": lambda: deals_lane(run), "lego": lambda: lego_lane(run)}
         with ThreadPoolExecutor(len(lanes) or 1) as ex:
@@ -470,7 +631,16 @@ def main() -> None:
                 except Exception as e:   # one lane's bug must not lose the others' summary
                     run.log(f"lane {k} crashed: {type(e).__name__}: {e}")
                     run.steps.append({"step": f"lane {k}", "status": f"crashed: {e}", "minutes": 0})
+    if args.cloud and (ROOT / "ebay_calls.json").exists():
+        (out / "ebay_calls.json").write_bytes((ROOT / "ebay_calls.json").read_bytes())
+    if not args.cloud:
+        # The note covers every lane that ran today, here or in the cloud.
+        lanes = sorted(set(lanes) | set(_from_steps(load(out / "steps.json"))[0]), key=["ebay", "deals", "lego"].index)
     write_summary(run, extras, lanes)
+    if args.cloud:
+        run.log(f"cloud: {scan_sync.cloud_push(db, ROOT, out, args.date)} files saved to the database")
+        post_discord(run)
+        db.close()
 
 
 if __name__ == "__main__":

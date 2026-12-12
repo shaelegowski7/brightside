@@ -432,7 +432,9 @@ def _save_cache() -> None:
 
 def ebay_token() -> str:
     from dotenv import dotenv_values
-    env = dotenv_values(ROOT / ".env")
+    # .env on the laptop; the service's own variables on Railway (no .env there).
+    env = {**{k: os.environ[k] for k in ("EBAY_CLIENT_ID", "EBAY_CLIENT_SECRET") if os.environ.get(k)},
+           **{k: v for k, v in dotenv_values(ROOT / ".env").items() if v}}
     auth = base64.b64encode(f"{env['EBAY_CLIENT_ID']}:{env['EBAY_CLIENT_SECRET']}".encode()).decode()
     r = requests.post("https://api.ebay.com/identity/v1/oauth2/token",
                       headers={"Authorization": f"Basic {auth}", "Content-Type": "application/x-www-form-urlencoded"},
