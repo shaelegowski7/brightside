@@ -13,7 +13,7 @@ config.yaml's separate "Home & Kitchen"/"Kitchen & Home" entries). Both
 confirmed live 2026-07-23 — see keepa_client.py. Gating remains unchecked;
 buyers verify manually in Seller Central before purchasing."""
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from sqlalchemy.orm import Session
 
@@ -57,6 +57,26 @@ class FeeTableProvider(FeeProvider):
         self._dg_storage_fee_by_tier = fees_cfg.get("monthly_storage_fee_pence_dg") or {}
         self._dg_q4_storage_fee_by_tier = fees_cfg.get("monthly_storage_fee_pence_dg_q4") or {}
         self._size_thresholds = fees_cfg["size_tier_thresholds_cm_kg"]
+        self.fulfilment = fees_cfg.get("fulfilment", "fba")
+        if self.fulfilment not in ("fba", "fbm"):
+            raise ValueError(f"fees.fulfilment must be fba or fbm, not {self.fulfilment!r}")
+        self._fbm = fees_cfg.get("fbm") or {}
+
+    def fbm_postage_pence(self, dims: SizeDims | None) -> int:
+        """Our postage + packaging for one order, by Royal Mail parcel size.
+        Unknown dimensions count as a small parcel, like the FBA table's
+        "standard" default: best case rather than a false reject."""
+        f = self._fbm
+        small = f["small_parcel_max"]
+        if dims is None or (dims.weight_kg <= small["max_weight_kg"] and dims.longest_cm <= small["max_longest_cm"]
+                            and dims.dims_sum_cm <= small["max_dims_sum_cm"]):
+            return f["small_parcel_pence"]
+        medium = f["medium_parcel_max"]
+        if dims.longest_cm <= medium["max_longest_cm"] and dims.dims_sum_cm <= medium["max_dims_sum_cm"]:
+            for max_kg, pence in sorted(f["medium_parcel_pence_by_max_kg"].items(), key=lambda kv: float(kv[0])):
+                if dims.weight_kg <= float(max_kg):
+                    return pence
+        return f["large_pence"]
 
     def classify_size_tier(self, dims: SizeDims | None) -> str:
         if dims is None:
@@ -94,6 +114,18 @@ class FeeTableProvider(FeeProvider):
         else:
             referral_pct = self._category_referral_pct.get(category, self._default_referral_pct)
             referral_estimated = True
+
+        if self.fulfilment == "fbm":
+            return FeeInput(
+                referral_fee_pence=round(sell_price_pence * referral_pct),
+                fba_fulfilment_fee_pence=0,
+                monthly_storage_fee_pence=0,
+                estimated=referral_estimated,
+                q4_monthly_storage_fee_pence=0,
+                dg_monthly_storage_fee_pence=0,
+                dg_q4_monthly_storage_fee_pence=0,
+                fbm_postage_pence=self.fbm_postage_pence(dims),
+            )
 
         if keepa_fulfilment_fee_pence is not None:
             fulfilment_fee_pence = keepa_fulfilment_fee_pence
@@ -146,6 +178,9 @@ class SpApiFeeProvider(FeeProvider):
         result = spapi_client.get_fees_estimate(self._db, asin, sell_price_pence)
         if result is None:
             return fallback_fees
+        if fallback_fees.fbm_postage_pence is not None:
+            # FBM: only Amazon's referral fee applies; keep our postage.
+            return replace(fallback_fees, referral_fee_pence=result.referral_fee_pence, estimated=False)
 
         return FeeInput(
             referral_fee_pence=result.referral_fee_pence,

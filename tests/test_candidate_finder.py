@@ -399,6 +399,7 @@ def test_find_candidates_drops_products_needing_too_deep_a_discount(db_session, 
     from app.pricing import fees as fees_module
 
     app_cfg = dict(get_config())
+    app_cfg["fees"] = {**app_cfg["fees"], "fulfilment": "fba"}   # the test turns on the FBA fee
     finder = {"max_sales_rank": 120000, "min_buybox_pence": 2000, "max_results": 50}
     fee_provider = fees_module.build_fee_provider(db_session, app_cfg)
 

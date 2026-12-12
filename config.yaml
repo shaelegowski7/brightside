@@ -796,6 +796,24 @@ monitoring:
 # against Amazon's current published rates before trusting the numbers; every
 # ping using this table is marked fees=estimated regardless.
 fees:
+  # Who posts the order. fba: Amazon's fulfilment + storage fees, prep and
+  # inbound shipping. fbm: Amazon's referral fee only, plus our own postage
+  # + packaging (fees.fbm below). Shae, 12 Dec 2026: FBM until after Christmas.
+  fulfilment: fbm
+  # Royal Mail Tracked 48 online prices incl. VAT (royalmail.com, from Apr
+  # 2026; check the current price guide) + about 30-50p of packaging.
+  # Parcel limits: small 45x35x16cm up to 2kg, medium 61x46x46cm up to 20kg.
+  # Only the longest side and the sum of the sides are known, so the size
+  # check is approximate.
+  fbm:
+    small_parcel_pence: 395          # £3.65 + packaging
+    small_parcel_max: {max_weight_kg: 2.0, max_longest_cm: 45, max_dims_sum_cm: 96}
+    medium_parcel_max: {max_longest_cm: 61, max_dims_sum_cm: 153}
+    medium_parcel_pence_by_max_kg:   # up to this many kg -> pence
+      2: 595                         # £5.55
+      10: 785                        # £7.35
+      20: 1235                       # £11.85
+    large_pence: 2000                # bigger than a medium parcel: courier. Placeholder.
   default_referral_pct: 0.15
   category_referral_pct:
     "Electronics": 0.08

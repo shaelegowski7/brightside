@@ -19,6 +19,9 @@ criteria update (cost lines marked *):
                - buy_price
     roi = net_profit / buy_price
 
+FBM (config fees.fulfilment: fbm) drops the FBA fulfilment fee, storage,
+prep and inbound shipping, and charges our own postage + packaging instead.
+
 NOTE: the spec's literal formula never subtracts buy_price from net_profit,
 which would make "net_profit" ignore cost-of-goods entirely (buy at £10,
 sell at £25 -> reported ~£16 "profit" / ~160% "ROI"). That can't be right
@@ -53,6 +56,9 @@ class FeeInput:
     q4_monthly_storage_fee_pence: int | None = None   # None = same rate all year
     dg_monthly_storage_fee_pence: int | None = None    # dangerous-goods rates; None = use the standard ones
     dg_q4_monthly_storage_fee_pence: int | None = None
+    # Set = we post it ourselves (FBM): this replaces the FBA fulfilment fee,
+    # storage, prep and inbound shipping. None = FBA.
+    fbm_postage_pence: int | None = None
 
 
 @dataclass
@@ -266,22 +272,33 @@ def _storage_cost(fees: FeeInput, months: float, start_month: int, cfg: Decision
 
 def cost_breakdown(inp: ScoreInput, sell_price_pence: int, cfg: DecisionConfig) -> dict:
     """Every per-unit cost except the buy price. Shared with the target-
-    buy-price callers so the price they quote is the one scoring accepts."""
+    buy-price callers so the price they quote is the one scoring accepts.
+
+    FBM (fees.fbm_postage_pence set): Amazon only takes the referral fee, and
+    our postage + packaging replaces fulfilment, storage, prep and inbound.
+    Postage is what we pay Royal Mail, so no VAT or digital services fee on it."""
+    fbm = inp.fees.fbm_postage_pence is not None
     fee_vat_mult = 1.0 if cfg.vat_registered else 1.20
     buffer = (1 + cfg.estimated_fee_buffer_pct) if inp.fees.estimated else 1.0
-    amazon_fees = (inp.fees.referral_fee_pence + inp.fees.fba_fulfilment_fee_pence) * buffer
+    fulfilment_fee = 0 if fbm else inp.fees.fba_fulfilment_fee_pence
+    amazon_fees = (inp.fees.referral_fee_pence + fulfilment_fee) * buffer
     digital_services_fee = amazon_fees * cfg.digital_services_fee_pct
     total_fees = round((amazon_fees + digital_services_fee) * fee_vat_mult)
 
     est_months = months_to_sell(_effective_monthly_sales(inp, cfg), inp.fba_offer_count, cfg)
-    storage_cost = _storage_cost(inp.fees, est_months, inp.start_month, cfg, inp.hazmat)
+    storage_cost = 0 if fbm else _storage_cost(inp.fees, est_months, inp.start_month, cfg, inp.hazmat)
     returns_pct = cfg.returns_allowance_pct.get(inp.category, cfg.default_returns_allowance_pct)
     returns_allowance = round(sell_price_pence * returns_pct)
+    prep = 0 if fbm else cfg.prep_cost_pence
+    inbound = 0 if fbm else cfg.inbound_shipping_pence
+    postage = inp.fees.fbm_postage_pence or 0
 
-    non_buy = total_fees + storage_cost + returns_allowance + cfg.prep_cost_pence + cfg.inbound_shipping_pence
+    non_buy = total_fees + storage_cost + returns_allowance + prep + inbound + postage
     return {
+        "fulfilment": "FBM" if fbm else "FBA",
+        "fbm_postage_pence": postage,
         "referral_fee_pence": inp.fees.referral_fee_pence,
-        "fba_fulfilment_fee_pence": inp.fees.fba_fulfilment_fee_pence,
+        "fba_fulfilment_fee_pence": fulfilment_fee,
         "estimated_fee_buffer": buffer,
         "digital_services_fee_pence": round(digital_services_fee),
         "fee_vat_mult": fee_vat_mult,
@@ -291,8 +308,8 @@ def cost_breakdown(inp: ScoreInput, sell_price_pence: int, cfg: DecisionConfig) 
         "storage_cost_pence": storage_cost,
         "est_months_to_sell": est_months,
         "returns_allowance_pence": returns_allowance,
-        "prep_cost_pence": cfg.prep_cost_pence,
-        "inbound_shipping_pence": cfg.inbound_shipping_pence,
+        "prep_cost_pence": prep,
+        "inbound_shipping_pence": inbound,
         "non_buy_costs_pence": non_buy,
         "estimated": inp.fees.estimated,
     }

@@ -251,6 +251,17 @@ def test_query_with_retry_reraises_after_last_attempt(monkeypatch):
     assert client.calls == keepa_client._QUERY_RETRIES
 
 
+def test_query_with_retry_hides_the_api_key(monkeypatch, capsys):
+    monkeypatch.setattr(keepa_client.time, "sleep", lambda _s: None)
+    url = "/product/?domain=2&code=123&key=SECRETKEY99&only-live-offers=1"
+    client = _FlakyClient(requests.exceptions.SSLError(f"Max retries exceeded with url: {url} (EOF)"), fail_times=99)
+    with pytest.raises(requests.exceptions.SSLError) as err:
+        keepa_client._query_with_retry(client)
+    assert "SECRETKEY99" not in str(err.value) and "key=***&only-live-offers=1" in str(err.value)
+    assert err.value.__cause__ is None and err.value.__suppress_context__
+    assert "SECRETKEY99" not in capsys.readouterr().out
+
+
 def test_query_with_retry_does_not_swallow_programming_errors(monkeypatch):
     """A bad request is a bug, not a flaky socket -- it must surface at once."""
     monkeypatch.setattr(keepa_client.time, "sleep", lambda _s: None)

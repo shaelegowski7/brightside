@@ -53,6 +53,16 @@ _QUERY_RETRIES = 3
 _QUERY_RETRY_DELAY_S = 10
 
 
+_KEY_IN_URL_RE = re.compile(r"key=[^&\s)'\"]+")
+
+
+def _redact_key(text: str) -> str:
+    """Keepa takes the API key in the query string and requests quotes the
+    whole URL in its connection errors, so without this the key lands in
+    every scan log (12 Dec 2026: crawl_bq.log in the vault)."""
+    return _KEY_IN_URL_RE.sub("key=***", text)
+
+
 def _query_with_retry(client, *args, **kwargs):
     """keepa's underlying requests session has dropped the connection
     ("Remote end closed connection without response") after sitting idle
@@ -77,10 +87,11 @@ def _query_with_retry(client, *args, **kwargs):
         try:
             return client.query(*args, **kwargs)
         except (requests.exceptions.RequestException, ProtocolError) as e:
+            msg = _redact_key(str(e))
             if attempt == _QUERY_RETRIES - 1:
-                raise
+                raise type(e)(msg) from None
             delay = _QUERY_RETRY_DELAY_S * (attempt + 1)
-            print(f"[KEEPA] query failed ({type(e).__name__}: {e}), "
+            print(f"[KEEPA] query failed ({type(e).__name__}: {msg}), "
                   f"retry {attempt + 1}/{_QUERY_RETRIES - 1} in {delay}s")
             time.sleep(delay)
 
@@ -537,9 +548,12 @@ def stage1_screen_passes(result: Stage1Result, buy_price_pence: int, cfg: Decisi
     fee_input = fees.get_fees(result.category or "", result.est_sell_price_pence, dims=None)
     fee_vat_mult = 1.0 if cfg.vat_registered else 1.20
     total_fees = round((fee_input.referral_fee_pence + fee_input.fba_fulfilment_fee_pence) * fee_vat_mult)
+    # FBM: storage is 0 and our own postage stands in for inbound shipping.
+    getting_it_there = (fee_input.fbm_postage_pence if fee_input.fbm_postage_pence is not None
+                        else cfg.inbound_shipping_pence)
     optimistic_net_profit = (
         result.est_sell_price_pence - total_fees - fee_input.monthly_storage_fee_pence
-        - cfg.inbound_shipping_pence - buy_price_pence
+        - getting_it_there - buy_price_pence
     )
     # Absolute profit, not just ROI. These are different tests and the cheap
     # end of a catalogue only fails the first: a lipstick bought at £1.25 and
