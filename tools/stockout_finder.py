@@ -25,7 +25,7 @@ so ebay_hunt.py --unconfirmed-demand marks these for a SellerAmp check.
 --exclude: ASINs in these files are skipped entirely (e.g. today's badge list).
 --wide: not just stock-outs. Every product shaped like a v2 pass, Amazon in
 stock or not, with the v2 rules Keepa can apply itself pushed into the query
-(free filters cost no tokens): 50+/mo, 90-day buy box £8-£150, Amazon
+(free filters cost no tokens): 50+/mo, 90-day buy box up to £150, Amazon
 <= 85% of the buy box over 90 days, 3+ sellers won the buy box in a year
 (drops most private label and brand-only listings). Until 28 Nov also at most
 WIDE_MAX_FBA FBA offers. The YubiKey 5C NFC (1 Nov) was this kind of find.
@@ -63,7 +63,8 @@ CHUNK = 20
 WIDE_MAX_FBA = 30
 # No FBA-offer cap since 28 Nov (Shae: no limit on sellers, "we will undercut").
 # WIDE_MAX_FBA is kept for reference only.
-WIDE_FILTERS = {"monthlySold_gte": 50, "avg90_BUY_BOX_SHIPPING_gte": 800, "avg90_BUY_BOX_SHIPPING_lte": 15000,
+# No £8 floor since 17 Dec 2026 (gte 1 = has a buy-box price at all).
+WIDE_FILTERS = {"monthlySold_gte": 50, "avg90_BUY_BOX_SHIPPING_gte": 1, "avg90_BUY_BOX_SHIPPING_lte": 15000,
                 "buyBoxStatsAmazon90_lte": 85, "buyBoxStatsSellerCount365_gte": 3}
 # --wide --low-volume (28 Nov): Shae counts 5+ sales a month as enough for a
 # profitable item, but Keepa's badge starts at 50. Rank drops stand in for the

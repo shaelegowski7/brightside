@@ -27,7 +27,10 @@ No call is spent on a product that can't pass whatever eBay charges (3 Nov:
 80% of 2 Nov's 4,434 searches found nothing at all):
 - Amazon's own brands (Amazon, Ring, Blink, eero): restricted for us.
 - Products already turned down (REJECTED).
-- An Amazon price under the £8 floor.
+- Out-of-season stock (stale_seasonal): last year's advent calendars,
+  calendars and annuals, and any advent calendar from 10 Dec to February.
+  (No price floor since 17 Dec 2026: Shae, "under £8 could still be a
+  bargain"; the £3 / 10% money rule decides.)
 - --skip-failed: an earlier Keepa check (ebay_hunt / window_check output)
   failed it on the Amazon side. That verdict doesn't depend on the buy price,
   or its max is too far under the Amazon price for any complete new listing.
@@ -39,6 +42,19 @@ No call is spent on a product that can't pass whatever eBay charges (3 Nov:
   the Amazon price is trusted for DEAR_TTL (3 days); closer ones are re-priced
   after SEARCH_TTL (12 hours).
 --dry-run prints how many searches a run would make, and makes none.
+
+--keyword searches by name instead of barcode: brand + model code when the
+Amazon title has one, otherwise brand + the product name at the head of the
+title (name_query). eBay's barcode search only finds listings whose seller
+entered the barcode: on 17 Dec 2026 it found 2 of the 20 YubiKey 5 NFC
+listings a name search found. A name-only match is flagged "matched by name"
+so it is checked by hand before it counts as a buy.
+
+Multi-variant listings: a search result shows the cheapest option's price
+(17 Dec: "YubiKey 5 NFC & Security Key NFC" at £22.02 was the Security Key;
+the 5 NFC option was £41.78). A BUY/CLOSE on such a listing is re-priced on
+the matching option (pick_variant: barcode first, then model code or name),
+or flagged when no option can be matched.
 """
 import argparse
 import base64
@@ -52,7 +68,7 @@ import unicodedata
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import requests
@@ -60,7 +76,7 @@ import requests
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from tools.oa_finder import MIN_PER_SELLER, MIN_PROFIT, MIN_ROI, MIN_SELL, TARGET_ROI, assess  # noqa: E402
+from tools.oa_finder import MIN_PER_SELLER, MIN_PROFIT, MIN_ROI, TARGET_ROI, assess  # noqa: E402
 
 # --unconfirmed-demand: badge-less products need SellerAmp to show at least
 # this many sales a month (and MIN_PER_SELLER per FBA seller) before buying.
@@ -142,6 +158,7 @@ REJECTED = {
 BAD_LISTINGS = {
     "227507620210": "Theonia collagen: the listing is labelled Hey Nutrition (3 Nov)",
     "318860890773": "Ninja BN750UK: the blender cup and lid only (3 Nov)",
+    "840059056244": "Ninja Detect TB201UK: the motor base only, model XBASETB201UK, no jug (17 Dec)",
     "366763364827": "Belkin Pro iPad case: a generic 'Magic-Style' case (3 Nov)",
     "354008966818": "Kodak Gold 120: a 2-pack against Amazon's 5-pack (4 Nov)",
     "960150280960": "LEGO 76316: the Galactus figure only (4 Nov)",
@@ -306,7 +323,8 @@ DEAR_TTL = 3 * 24 * 3600
 DEAR_RATIO = 0.90
 CALLS_FILE = ROOT / "ebay_calls.json"
 CACHE_FILE = ROOT / "ebay_search_cache.json"
-KEEP = ("title", "price", "shippingOptions", "legacyItemId", "itemWebUrl", "seller", "categories", "buyingOptions")
+KEEP = ("title", "price", "shippingOptions", "legacyItemId", "itemWebUrl", "seller", "categories", "buyingOptions",
+        "itemGroupHref", "itemGroupType")
 # 4 Nov: "Lego 76316 Galactus Figure NEW" (£27.72 against a £29.76 max) was just
 # the big figure from the set, filed by the seller under Bricks, Pieces & Parts.
 # The title can't tell it apart (Amazon calls the whole set a "Construction
@@ -547,6 +565,107 @@ def _code_match(amazon_title: str | None, ebay_title: str) -> bool:
                for m in re.finditer(rf"(?<![a-z0-9]){pat}([a-z0-9]*)", ebay_title.lower()))
 
 
+NAME_STOP = {"the", "and", "with", "for", "of", "a", "an", "in", "to", "by", "new", "uk", "official", "genuine"}
+NAME_WORDS = 5
+
+
+def _fold(s: str | None) -> str:
+    return unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().lower()
+
+
+def _tokens(s: str | None) -> list[str]:
+    return re.findall(r"[a-z0-9]+(?:\.\d+)?", _fold(s).replace("-", " "))
+
+
+def name_query(c: dict) -> list[str] | None:
+    """Brand + the product name at the head of the Amazon title, for a name
+    search when the title has no model code: "Yubico - YubiKey 5 NFC - Two
+    Factor ..." -> yubico yubikey 5 nfc. None when there's too little to go on."""
+    brand, title = _fold(c.get("brand")).strip(), _fold(c.get("title"))
+    if len(_norm(brand)) < 2 or not title:
+        return None
+    rest = re.sub(rf"^\s*{re.escape(brand)}\b[\s\-–:|,]*", "", title)
+    head = re.split(r"\s[-–|:]\s|[,(\[|]", rest)[0]
+    btok = _tokens(brand)[:1]
+    words = [w for w in _tokens(head) if w not in NAME_STOP and w not in btok][:NAME_WORDS]
+    if len(words) < 2 and not (words and re.search(r"\d", words[0])):
+        return None
+    return btok + words
+
+
+def _words_match(words: list[str], ebay_title: str) -> bool:
+    """Every name word except the brand is a whole word of the listing title
+    ("5" must be there as itself: "5C" is another YubiKey)."""
+    toks = set(_tokens(ebay_title))
+    return all(w in toks for w in words[1:])
+
+
+SEASONAL = re.compile(r"\badvent\b|\bcalendars?\b|\bannual\b|\bdiary\b|\bplanner\b", re.I)
+
+
+def stale_seasonal(title: str | None, today: date | None = None) -> str | None:
+    """Stock that can't sell before its season ends (17 Dec 2026: a 2025 LEGO
+    Friends advent calendar came through as a buy)."""
+    title, today = title or "", today or date.today()
+    if not SEASONAL.search(title):
+        return None
+    years = [int(y) for y in YEAR.findall(title)]
+    if years and (max(years) < today.year or (max(years) == today.year and today.month >= 11)):
+        return f"out of season ({max(years)})"
+    if re.search(r"\badvent\b", title, re.I) and ((today.month == 12 and today.day >= 10) or today.month <= 2):
+        return "advent calendar, too late to sell"
+    return None
+
+
+def seller_risk(feedback: int | None, qty: int | None) -> str | None:
+    """A seller with almost no feedback and a stack of stock is the classic
+    scam (17 Dec: YubiKey 5C Nano, 1 feedback, '10 available', shown as a buy
+    four days running)."""
+    if feedback is None:
+        return None
+    if feedback < 5 and (qty or 0) >= 3:
+        return f"seller risk: {feedback} feedback with {qty} available"
+    if feedback == 0:
+        return "seller risk: no feedback"
+    return None
+
+
+def _variant_label(it: dict, varying: set[str]) -> str:
+    return " ".join(a.get("value") or "" for a in it.get("localizedAspects") or [] if a.get("name") in varying)
+
+
+def pick_variant(c: dict, items: list[dict]) -> tuple[dict | None, str]:
+    """The option of a multi-variant listing that is this product: its barcode,
+    else its model code or name words in the option's own values, else the one
+    option left after the colour/size checks. (None, why) when it can't tell."""
+    if not items:
+        return None, "no options returned"
+    eans = {e.zfill(13) for e in c.get("eans") or []}
+    for it in items:
+        if (it.get("gtin") or "").zfill(13) in eans and it.get("gtin"):
+            return it, "barcode"
+    values: dict[str, set] = {}
+    for it in items:
+        for a in it.get("localizedAspects") or []:
+            values.setdefault(a.get("name"), set()).add(a.get("value"))
+    varying = {n for n, v in values.items() if len(v) > 1}
+    labels = [(it, _variant_label(it, varying)) for it in items]
+    code, words = model_code(c.get("title")), name_query(c)
+    if code:
+        strong = [it for it, lab in labels if _code_match(c.get("title"), lab)]
+    elif words:
+        strong = [it for it, lab in labels if _words_match(words, lab)]
+    else:
+        strong = []
+    if len(strong) == 1:
+        return strong[0], "option name"
+    weak = [it for it, lab in labels
+            if not variant_mismatch(c.get("title"), lab) and not size_mismatch(c.get("title"), lab)]
+    if len(weak) == 1:
+        return weak[0], "only matching option"
+    return None, f"none of its {len(items)} options matched for sure"
+
+
 def search_params(c: dict) -> dict | None:
     """The Browse query for one candidate; None when no listing could match."""
     is_lego = _is_lego(c)
@@ -558,10 +677,16 @@ def search_params(c: dict) -> dict | None:
     params = {"filter": "conditionIds:{1000},buyingOptions:{FIXED_PRICE},itemLocationCountry:GB",
               "sort": "price", "limit": 50}
     if MODE["keyword"]:
+        if is_lego or len(_norm(c.get("brand"))) < 2:
+            return None   # LEGO is already searched by set number
         code = model_code(c.get("title"))
-        if is_lego or not code or len(_norm(c.get("brand"))) < 2:
-            return None   # LEGO is already searched by set number; no model code -> too noisy
-        params["q"] = f"{c['brand']} {code}"
+        if code:
+            params["q"] = f"{c['brand']} {code}"
+        else:
+            words = name_query(c)
+            if not words:
+                return None
+            params["q"] = " ".join(words)
     elif is_lego:
         params["q"] = f"lego {c['set']}"
     elif c.get("eans"):
@@ -577,15 +702,18 @@ def skip_reason(c: dict, prior: dict | None, unconfirmed: bool) -> str | None:
         return "Amazon's own brand"
     if c["asin"] in REJECTED:
         return "rejected before"
-    if c["ref"] < MIN_SELL:
-        return "Amazon price under £8"
+    stale = stale_seasonal(c.get("title"))
+    if stale:
+        return stale
     if search_params(c) is None:
         return "nothing to search on (no barcode or model code, or a two-set bundle)"
     if prior:
         # 28 Nov: the per-seller rule was dropped and the ROI floor went from 30%
         # to 10%, so old "/seller" and "no profit" fails no longer count, and an
-        # old max is scaled up to roughly what the 10% floor allows
-        why = [w for w in prior.get("why") or [] if not w.endswith("/seller") and w != "no profit at any price"]
+        # old max is scaled up to roughly what the 10% floor allows. 17 Dec: the
+        # £8 floor went too, so an old "price 650" fail doesn't count either.
+        why = [w for w in prior.get("why") or [] if not w.endswith("/seller") and w != "no profit at any price"
+               and not re.fullmatch(r"price [1-7]\d{2}|price \d{1,2}", w)]
         demand_only = all(w.startswith("demand ") for w in why)
         if why and not (unconfirmed and not prior.get("monthly") and demand_only):
             return "failed on Amazon in an earlier check"
@@ -638,8 +766,16 @@ def _acceptable(c: dict, params: dict, items: list[dict]) -> list[dict]:
                                               or any(n != c["set"] for n in SET_NO.findall(title)))) \
                 or size_mismatch(c.get("title"), title) or variant_mismatch(c.get("title"), title):
             continue
-        if "q" in params and not is_lego and not _code_match(c.get("title"), title):
-            continue   # keyword hit without the exact model code
+        by_name = None
+        if "q" in params and not is_lego:
+            if model_code(c.get("title")):
+                if not _code_match(c.get("title"), title):
+                    continue   # keyword hit without the exact model code
+            else:
+                words = name_query(c)
+                if not words or not _words_match(words, title):
+                    continue   # name hit without every word of the product name
+                by_name = "matched by name: check it's the same product"
         if is_lego and LEGO_PART_CATEGORY.search(" ".join(k.get("categoryName") or "" for k in it.get("categories") or [])):
             continue   # a figure or pieces from the set, not the boxed set
         ship = it.get("shippingOptions") or []
@@ -650,8 +786,10 @@ def _acceptable(c: dict, params: dict, items: list[dict]) -> list[dict]:
         seller = it.get("seller") or {}
         out.append({"total": total, "title": title, "item": it.get("legacyItemId"), "url": it.get("itemWebUrl", "").split("?")[0],
                     "seller": seller.get("username"), "feedback": seller.get("feedbackScore"),
-                    "positive": seller.get("feedbackPercentage"), "flags": listing_flags(c, title),
-                    "best_offer": "BEST_OFFER" in (it.get("buyingOptions") or [])})
+                    "positive": seller.get("feedbackPercentage"),
+                    "flags": listing_flags(c, title) + ([by_name] if by_name else []),
+                    "best_offer": "BEST_OFFER" in (it.get("buyingOptions") or []),
+                    "group": bool(it.get("itemGroupHref") or it.get("itemGroupType"))})
     return sorted(out, key=lambda o: o["total"])
 
 
@@ -663,6 +801,25 @@ def _verdict(r: dict, target: int | None, total: int) -> str:
 
 def ebay_item(tok: str, legacy_id: str) -> dict:
     d = _api_get(tok, "item/get_item_by_legacy_id", {"legacy_item_id": legacy_id}) or {}
+    return _item_fields(d)
+
+
+def ebay_variant(tok: str, legacy_id: str, c: dict) -> dict:
+    """ebay_item() for a multi-variant listing: the option that is this
+    product (pick_variant), or {"variant_unmatched": why} when none can be told apart."""
+    d = _api_get(tok, "item/get_items_by_item_group", {"item_group_id": legacy_id}) or {}
+    it, how = pick_variant(c, d.get("items") or [])
+    if it is None:
+        return {"total": None, "variant_unmatched": how}
+    values: dict[str, set] = {}
+    for x in d.get("items") or []:
+        for a in x.get("localizedAspects") or []:
+            values.setdefault(a.get("name"), set()).add(a.get("value"))
+    label = _variant_label(it, {n for n, v in values.items() if len(v) > 1})
+    return {**_item_fields(it), "variant": label, "variant_by": how}
+
+
+def _item_fields(d: dict) -> dict:
     av = (d.get("estimatedAvailabilities") or [{}])[0]
     price = (d.get("price") or {}).get("value")
     postage = [float(o["shippingCost"]["value"]) for o in d.get("shippingOptions") or []
@@ -776,14 +933,26 @@ def main() -> None:
             verdict = _verdict(r, target, best["total"])
             li = None
             if verdict != "NO":
-                li = ebay_item(tok, best["item"])
+                # A multi-variant listing's search price is its cheapest option's,
+                # so price the option that is this product. A plain lookup of one
+                # comes back empty, which also catches groups the search didn't mark.
+                li = ebay_variant(tok, best["item"], c) if best.get("group") else ebay_item(tok, best["item"])
+                if not best.get("group") and li.get("total") is None:
+                    lv = ebay_variant(tok, best["item"], c)
+                    if lv.get("variant_unmatched") != "no options returned":
+                        li = lv
                 # Search results can quote less postage than the listing charges (7 Nov:
                 # £2.26 on two listings whose pages and item lookups said £2.94 and
                 # £3.38), so judge on the listing's own price and postage.
                 if li.get("total") and li["total"] != best["total"]:
                     best = {**best, "total": li["total"], "search_total": best["total"]}
-                    c["ebay"] = [best if o["item"] == best["item"] else o for o in c["ebay"]]
                     verdict = _verdict(r, target, best["total"])
+                warn = [w for w in (f"multi-option listing, {li['variant_unmatched']}: check the option and its price"
+                                    if li.get("variant_unmatched") else None,
+                                    seller_risk(best.get("feedback"), li.get("qty"))) if w]
+                if warn:
+                    best = {**best, "flags": [*(best.get("flags") or []), *warn]}
+                c["ebay"] = [best if o["item"] == best["item"] else o for o in c["ebay"]]
             profit = target + max(MIN_PROFIT, round(MIN_ROI * target)) - best["total"] if target else None
             roi = profit / best["total"] if profit is not None and best["total"] else None
             r = {**r, "set": c["set"], "ebay": c["ebay"], "target": target, "profit": profit, "verdict": verdict,
@@ -802,6 +971,7 @@ def main() -> None:
                       + (f" ROI {roi:.0%}{'' if roi >= TARGET_ROI else ' (under 30%)'}" if roi is not None else "")
                       + f" | {demand} {r['fba']}FBA qty {r['buy_qty']} | {best['seller']} ({best['feedback']}, "
                       f"{li.get('account')}, avail {li.get('qty')}, returns {li.get('returns')}) {best['url']}"
+                      + (f" option '{li['variant']}' ({li['variant_by']})" if li.get("variant") else "")
                       + (f" CHECK: {'; '.join(best['flags'])}" if best.get("flags") else ""), flush=True)
             elif r["pass"] and target and flagged and flagged[0]["total"] <= target:
                 f0 = flagged[0]

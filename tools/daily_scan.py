@@ -6,10 +6,15 @@ one summary note in the Obsidian vault.
 
 Three lanes run at the same time, each a chain of the existing tools:
 
-  ebay   Amazon stock-outs (approved brands, then toy brands) -> eBay hunt ->
-         keyword pass on everything that passed. Mondays also the wide list,
-         Thursdays the low-volume list. One lane only: ebay_calls.json, the
+  ebay   Amazon stock-outs (approved brands, then toy brands) -> eBay hunt
+         by barcode -> name pass (brand + model code or product name) on
+         what passed, our winners and the stock-outs. Mondays also the wide
+         list, Thursdays the low-volume list; Sundays the wide list is
+         rebuilt on Keepa for Monday. One lane only: ebay_calls.json, the
          daily eBay call counter, isn't safe for two processes at once.
+         The report applies our standing rules (paused brands, perfume from
+         private sellers) and moves anything the hunt flagged (part, pack
+         size, name-only match, unmatched option, seller risk) to "Check first".
   deals  B&Q, John Lewis and Home Bargains clearance crawls (the dashboard's
          crawl button, without its Discord pings), then deals_v2 (those deals
          plus live HotUKDeals) and hukd_posts (every live post).
@@ -52,13 +57,25 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 SCANS = Path(os.environ.get("BRIGHTSIDE_SCANS_DIR") or r"C:\Users\shael\brainz\Projects\Brightside\Scans")
 APPROVED = SCANS / "2026-10-30-oa-criteria" / "approved_brands.json"
-WIDE = SCANS / "2026-11-17-ebay-hunt" / "wide.json"
+# The wide list in use is the newest wide.json in any dated folder (rebuilt
+# every Sunday, see "rebuild_wide"); WIDE is the seeded fallback.
+WIDE = SCANS / "2026-12-17-ebay-hunt" / "wide.json"
+WIDE_BRANDS = SCANS / "2026-12-17-ebay-hunt" / "wide_brands.json"
 LOW_VOLUME = SCANS / "2026-11-28-ebay-hunt" / "low_volume.json"
 LEGO_MAP = ROOT / "app" / "data" / "lego_set_asins.json"
-EXTRAS_BY_DAY = {0: {"wide", "lego"}, 3: {"lowvol", "lego"}}   # Monday, Thursday
+# Monday, Thursday, Sunday. rebuild_wide re-sweeps Keepa for the wide list
+# (~1-3 h of Keepa tokens) the night before Monday's wide hunt.
+EXTRAS_BY_DAY = {0: {"wide", "lego"}, 3: {"lowvol", "lego"}, 6: {"rebuild_wide"}}
 SKIP_DAYS = 14                # earlier eBay checks passed to --skip-failed
 SEEN_DAYS = 7                 # an eBay listing found in this window is a "repeat"
 MIN_ROI, MIN_PROFIT = 0.10, 300   # tools/oa_finder.py
+# Standing rules, applied to the report rather than the hunt so the data stays whole.
+PAUSED_BRANDS = {"aico", "fireangel"}   # Shae holds alarm stock (12 Dec 2026): out of buy lists until told
+PERFUME = re.compile(r"eau de (?:parfum|toilette|cologne)|\bed[pt]\b|\bparfum\b|perfume|cologne|fragrance", re.I)
+# Hunt warnings that mean "look before buying" (the rest, e.g. "no 'Mattel Games'
+# in title", are notes). 17 Dec: the hunt flagged a Ninja motor base "part? base
+# unit", but the report dropped the flag and listed it as a £40 buy.
+CHECK_FLAGS = ("part?", "accessory?", "pack size?", "year?", "matched by name", "multi-option", "seller risk")
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # CREATE_NO_WINDOW: no console pop-ups under pythonw
 
 _log_lock = threading.Lock()
@@ -158,25 +175,60 @@ def ebay_lane(run: Run, extras: set[str]) -> None:
         run.step("ebay_hunt", [tool("ebay_hunt.py"), T / "ebay_hunt.json", *lists, *skip])
     else:
         run.log("no stock-out lists, eBay hunt skipped")
-    if "wide" in extras:
-        run.step("ebay_hunt_wide", [tool("ebay_hunt.py"), T / "ebay_hunt_wide.json", WIDE, *skip])
 
-    # Keyword pass: products that passed today or on the last run, searched by
-    # brand + model code (finds listings with no barcode in them).
+    # Name pass: barcode search only finds listings whose seller typed the
+    # barcode in (17 Dec: 2 of 20 YubiKey 5 NFC listings), so search by brand +
+    # model code, or brand + product name, too. Products that passed today or
+    # on the last runs, plus our winners and today's stock-outs (LEGO is
+    # already searched by set number). Before the extras: better odds per call.
     from tools.ebay_hunt import REJECTED
     rows = {}
     prev = [latest(run, n) for n in ("ebay_hunt.json", "ebay_hunt_wide.json")]
-    for f in [T / "ebay_hunt_winners.json", T / "ebay_hunt.json", T / "ebay_hunt_wide.json", *[p for p in prev if p]]:
+    for f in [T / "ebay_hunt_winners.json", T / "ebay_hunt.json", *[p for p in prev if p]]:
         for r in load(f):
             if r.get("pass") and r.get("target") and r["asin"] not in REJECTED and not r.get("demand_unconfirmed"):
                 rows.setdefault(r["asin"], r)
     (T / "passing.json").write_text(json.dumps(list(rows.values()), indent=1, default=str), encoding="utf-8")
     run.log(f"passing.json: {len(rows)} products")
-    if rows:
-        run.step("ebay_hunt_kw", [tool("ebay_hunt.py"), T / "ebay_hunt_kw.json", T / "passing.json", "--keyword"])
+    named = [p for p in (T / "passing.json", T / "winners.json", *lists) if p.exists() and load(p)]
+    if named:
+        run.step("ebay_hunt_kw", [tool("ebay_hunt.py"), T / "ebay_hunt_kw.json", *named, "--keyword", *skip])
+
+    if "wide" in extras:
+        run.step("ebay_hunt_wide", [tool("ebay_hunt.py"), T / "ebay_hunt_wide.json", wide_list(run), *skip])
     if "lowvol" in extras:
         run.step("ebay_hunt_lowvol", [tool("ebay_hunt.py"), T / "ebay_hunt_lowvol.json", LOW_VOLUME,
                                       "--unconfirmed-demand", *skip])
+    if "rebuild_wide" in extras:
+        rebuild_wide(run)
+
+
+def wide_list(run: Run) -> Path:
+    """The newest wide.json (Sunday's rebuild), else the seeded one."""
+    return latest(run, "wide.json") or (run.out / "wide.json" if (run.out / "wide.json").exists() else WIDE)
+
+
+def rebuild_wide(run: Run) -> None:
+    """Weekly Keepa re-sweep of the wide list (17 Dec 2026: the hand-made one was
+    a month old). Brands: the last list plus any approved or toy brand added
+    since. Rows of products still on the list are reused (--known), so only new
+    ones pay for details; the product finder itself is ~11 tokens a page."""
+    T = run.out
+    brands: list[str] = []
+    seen: set[str] = set()
+    for src in (latest(run, "wide_brands.json") or WIDE_BRANDS, APPROVED, latest(run, "toy_brands.json")):
+        for b in load(src) if src else []:
+            if isinstance(b, str) and b.strip() and b.lower() not in seen:
+                seen.add(b.lower())
+                brands.append(b)
+    if not brands:
+        run.log("rebuild_wide: no brand list found, skipped")
+        return
+    (T / "wide_brands.json").write_text(json.dumps(brands, indent=0, ensure_ascii=False), encoding="utf-8")
+    run.log(f"rebuild_wide: {len(brands)} brands")
+    known = wide_list(run)
+    run.step("wide_list", [tool("stockout_finder.py"), T / "wide_brands.json", T / "wide.json", 500, "--wide",
+                           *(["--known", known] if known.exists() else [])], timeout_min=300)
 
 
 CRAWL = ("from tools.scan_asin_list import _use_local_db; _use_local_db(); "
@@ -227,42 +279,81 @@ def ebay_finds(run: Run) -> list[dict]:
         for r in load(f):
             for e in r.get("ebay") or []:
                 seen.add(str(e.get("item")))
-    best = {}
+    finds: dict[str, dict] = {}
     for f in ("ebay_hunt_winners.json", "ebay_hunt.json", "ebay_hunt_wide.json", "ebay_hunt_kw.json",
               "ebay_hunt_lowvol.json"):
         for r in load(run.out / f):
             if (r.get("verdict") in ("BUY", "BUY?") and (r.get("listing") or {}).get("total")
                     and r["asin"] not in REJECTED):
-                if r["asin"] not in best or r["profit"] > best[r["asin"]]["profit"]:
-                    best[r["asin"]] = r
-    finds = []
-    for r in best.values():
-        lst = r["listing"]
-        cost = lst["total"]
-        e = next((e for e in r.get("ebay") or [] if e.get("total") == cost), (r.get("ebay") or [{}])[0])
-        is_window = bool(r.get("window")) and (r.get("safe_max") or 0) < cost
-        seller = (f"{e.get('seller')} ({e.get('feedback')}, {'business' if lst.get('account') == 'BUSINESS' else 'private'}"
-                  f"{', returns' if lst.get('returns') else ', no returns'}{', %s left' % lst['qty'] if lst.get('qty') else ''})")
-        notes = []
-        if r.get("demand_unconfirmed") or r["verdict"] == "BUY?":
-            notes.append("sales unconfirmed: check SellerAmp")
-        if r.get("hazmat"):
-            notes.append("dangerous goods")
-        if lst.get("condition_note"):
-            notes.append(cell(lst["condition_note"])[:60])
-        finds.append({"r": r, "cost": cost, "e": e, "window": is_window, "seller": seller, "notes": notes,
-                      "new": str(e.get("item")) not in seen})
-    return sorted(finds, key=lambda f: -f["r"]["profit"])
+                fd = _find(r, seen, run.day)
+                old = finds.get(r["asin"])
+                # a clean listing beats a flagged one, then the most profit
+                if old is None or (bool(fd["check"]), -r["profit"]) < (bool(old["check"]), -old["r"]["profit"]):
+                    finds[r["asin"]] = fd
+    # One listing matched to two ASINs (a dead duplicate Amazon page): keep the one that sells.
+    by_item: dict[str, dict] = {}
+    for fd in finds.values():
+        k = str(fd["e"].get("item"))
+        if k not in by_item or (fd["r"].get("monthly") or 0) > (by_item[k]["r"].get("monthly") or 0):
+            by_item[k] = fd
+    return sorted(by_item.values(), key=lambda f: -f["r"]["profit"])
+
+
+def left_out(brand: str | None, title: str | None, account: str | None, day: date | None = None) -> str | None:
+    """Why our standing rules keep a find off the buy lists, or None."""
+    from tools.ebay_hunt import stale_seasonal
+    if re.sub(r"[^a-z]", "", (brand or "").lower()) in PAUSED_BRANDS:
+        return f"{brand} alarms paused"
+    if PERFUME.search(title or "") and account != "BUSINESS":
+        return "perfume, private seller: fake risk"
+    return stale_seasonal(title, day)
+
+
+def _find(r: dict, seen: set, day: date | None = None) -> dict:
+    lst = r["listing"]
+    cost = lst["total"]
+    e = next((e for e in r.get("ebay") or [] if e.get("total") == cost), (r.get("ebay") or [{}])[0])
+    is_window = bool(r.get("window")) and (r.get("safe_max") or 0) < cost
+    seller = (f"{e.get('seller')} ({e.get('feedback')}, {'business' if lst.get('account') == 'BUSINESS' else 'private'}"
+              f"{', returns' if lst.get('returns') else ', no returns'}{', %s left' % lst['qty'] if lst.get('qty') else ''})")
+    from tools.ebay_hunt import seller_risk
+    notes, check = [], []
+    for fl in e.get("flags") or []:
+        (check if fl.startswith(CHECK_FLAGS) else notes).append(fl)
+    risk = seller_risk(e.get("feedback"), lst.get("qty"))
+    if risk and risk not in check:
+        check.append(risk)
+    if PERFUME.search(r.get("title") or "") and lst.get("account") == "BUSINESS":
+        check.append("perfume: ask for the invoice before buying")
+    if lst.get("variant"):
+        notes.append(f"option: {cell(lst['variant'])[:40]}")
+    if r.get("demand_unconfirmed") or r["verdict"] == "BUY?":
+        notes.append("sales unconfirmed: check SellerAmp")
+    if r.get("hazmat"):
+        notes.append("dangerous goods")
+    if lst.get("condition_note"):
+        notes.append(cell(lst["condition_note"])[:60])
+    return {"r": r, "cost": cost, "e": e, "window": is_window, "seller": seller, "notes": notes, "check": check,
+            "left_out": left_out(r.get("brand"), r.get("title"), lst.get("account"), day),
+            "new": str(e.get("item")) not in seen}
 
 
 def ebay_section(run: Run) -> list[str]:
-    safe, window = [], []
+    safe, window, check, rules = [], [], [], []
     for f in ebay_finds(run):
         r, cost, e, seller, notes, is_window = f["r"], f["cost"], f["e"], f["seller"], f["notes"], f["window"]
-        new = "**new**" if f["new"] else "repeat"
         name = cell(r.get("title"))[:60]
+        if f["left_out"]:
+            rules.append(f"{name} ({f['left_out']})")
+            continue
+        new = "**new**" if f["new"] else "repeat"
         row = (f"| {new} | {name} | [£{cost / 100:.2f}]({e.get('url')}) | {g(r['profit'])} ({r['roi']:.0%}) | "
                f"{r.get('monthly') or 0:.0f}/mo | {cell(seller)} | {links(r['asin'], cost)} |")
+        if f["check"]:
+            check.append(row + f" **{cell('; '.join(f['check']))}** |"
+                         + (f" window bet: {g(prof(r.get('safe_max') or 0, cost))} if Amazon restocks;" if is_window else "")
+                         + f" {'; '.join(notes)} |")
+            continue
         if is_window:
             loss = prof(r.get("safe_max") or 0, cost)
             row += f" {g(loss)} | {r.get('amazon_bb_pct') or 0:.0f}% |"
@@ -280,6 +371,12 @@ def ebay_section(run: Run) -> list[str]:
                 head + " If Amazon restocks | Amazon's buy-box share (90 days) | Notes |",
                 "|---|---|---|---|---|---|---|---|---|---|"]
         out += window
+    if check:
+        out += ["", "### Check first (under the max, but the hunt flagged something)", "",
+                head + " Look at | Notes |", "|---|---|---|---|---|---|---|---|---|"]
+        out += check
+    if rules:
+        out += ["", f"Left out by our standing rules ({len(rules)}): " + "; ".join(rules) + "."]
     return out + [""]
 
 
@@ -355,6 +452,9 @@ def _near_miss(r: dict, src: str, slugs: dict) -> dict | None:
     from tools.ebay_hunt import REJECTED
     asin = r.get("asin")
     if not asin or asin in REJECTED or r.get("verdict") in ("BUY", "BUY?", "SAFE", "WINDOW", "NEEDS_APPROVAL"):
+        return None
+    if left_out(r.get("brand"), r.get("title") or r.get("ktitle"), (r.get("listing") or {}).get("account")
+                if r.get("listing") else "BUSINESS"):   # shops count as business sellers
         return None
     if r.get("listing"):                                   # ebay_hunt
         cost = r["listing"].get("total")
@@ -496,7 +596,9 @@ def _embed(title: str, lines: list[str], colour: int) -> dict:
 def discord_embeds(run: Run) -> list[dict]:
     """The eBay buys, window bets and closest misses, as Discord embeds. Every
     line carries the listing and a SellerAmp link with the delivered cost."""
-    finds = ebay_finds(run)
+    finds = [f for f in ebay_finds(run) if not f["left_out"]]
+    checks = [f for f in finds if f["check"]]
+    finds = [f for f in finds if not f["check"]]
     buys, bets = [f for f in finds if not f["window"]], [f for f in finds if f["window"]]
 
     def line(f: dict, window: bool) -> str:
@@ -516,8 +618,10 @@ def discord_embeds(run: Run) -> list[dict]:
     head = f"eBay scan, {run.day:%a %d %b}: {len(buys)} buy{'s' * (len(buys) != 1)}, {len(bets)} window bet{'s' * (len(bets) != 1)}"
     if failed:
         head += " (failed: " + ", ".join(s["step"] for s in failed) + ")"
+    check_lines = [line(f, f["window"]) + f" · **{'; '.join(f['check'])}**" for f in checks]
     return [_embed(head, [line(f, False) for f in buys], 0x2E7D32),
             _embed("Window bets (pay only while Amazon is out of stock)", [line(f, True) for f in bets], 0xF9A825),
+            *([_embed("Check first (flagged by the hunt)", check_lines, 0xEF6C00)] if check_lines else []),
             _embed("Closest to buys", near_lines, 0x546E7A)]
 
 
@@ -542,8 +646,8 @@ def _from_steps(steps: list[dict]) -> tuple[list[str], set[str]]:
     lanes = [lane for lane, hit in (("ebay", any(n.startswith(("winners", "stockouts", "toys_", "ebay_")) for n in names)),
                                     ("deals", any(n.startswith(("crawl_", "deals_v2", "hukd_")) for n in names)),
                                     ("lego", any(n.startswith("lego_com") for n in names))) if hit]
-    extras = {x for x, n in (("wide", "ebay_hunt_wide"), ("lowvol", "ebay_hunt_lowvol"), ("lego", "lego_com_fetch"))
-              if n in names}
+    extras = {x for x, n in (("wide", "ebay_hunt_wide"), ("lowvol", "ebay_hunt_lowvol"), ("lego", "lego_com_fetch"),
+                             ("rebuild_wide", "wide_list")) if n in names}
     return lanes, extras
 
 
@@ -577,7 +681,7 @@ def pull_cloud(run: Run) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--date", type=date.fromisoformat, default=date.today())
-    ap.add_argument("--extras", help="comma list of wide,lowvol,lego to run today instead of the weekday's own")
+    ap.add_argument("--extras", help="comma list of wide,lowvol,lego,rebuild_wide to run today instead of the weekday's own")
     ap.add_argument("--no-extras", action="store_true")
     ap.add_argument("--only", help="comma list of ebay,deals,lego (default all; the laptop leaves out ebay "
                                    "when config.yaml daily_scan.ebay_lane is cloud)")

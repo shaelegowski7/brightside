@@ -34,10 +34,12 @@ PULL_DAYS = 7
 
 
 def seed_paths() -> list[str]:
-    """The lists no daily run writes (daily_scan.py APPROVED, WIDE, LOW_VOLUME),
-    relative to the Scans folder. Never pruned."""
-    from tools.daily_scan import APPROVED, LOW_VOLUME, SCANS, WIDE
-    return [p.relative_to(SCANS).as_posix() for p in (APPROVED, WIDE, LOW_VOLUME)]
+    """The lists no daily run writes (daily_scan.py APPROVED, WIDE, WIDE_BRANDS,
+    LOW_VOLUME), relative to the Scans folder. Never pruned. (Sunday's
+    rebuild_wide writes a newer wide.json into its day folder; the lane uses
+    the newest one, so the seeded WIDE is only the fallback.)"""
+    from tools.daily_scan import APPROVED, LOW_VOLUME, SCANS, WIDE, WIDE_BRANDS
+    return [p.relative_to(SCANS).as_posix() for p in (APPROVED, WIDE, WIDE_BRANDS, LOW_VOLUME)]
 
 
 def _safe(rel: str) -> str:
@@ -126,10 +128,31 @@ def seed(db, scans: Path, root: Path, today: date, days: int = SEED_DAYS) -> int
                     n += 1
     for name in STATE_FILES:
         if (root / name).exists():
-            put(db, STATE + name, _read(root / name), "laptop")
+            put(db, STATE + name, _merged_cache(db, STATE + name, _read(root / name)), "laptop")
             n += 1
     db.commit()
     return n
+
+
+def _merged_cache(db, rel: str, laptop_text: str) -> str:
+    """The laptop's search cache merged into the cloud's, the newer answer per
+    search winning. The laptop never pulls the cloud's cache, so writing its
+    own over it would make the next cron run pay again for a week of searches."""
+    from app.models import ScanFile
+    db.flush()   # SessionLocal doesn't autoflush (see prune())
+    row = db.get(ScanFile, rel)
+    try:
+        cloud = json.loads(row.content) if row else {}
+        laptop = json.loads(laptop_text)
+    except (ValueError, TypeError):
+        return laptop_text
+    if not isinstance(cloud, dict) or not isinstance(laptop, dict):
+        return laptop_text
+    merged = dict(cloud)
+    for k, v in laptop.items():
+        if k not in merged or (v or {}).get("at", 0) > (merged[k] or {}).get("at", 0):
+            merged[k] = v
+    return json.dumps(merged)
 
 
 def _merge_steps(local: list, cloud: list) -> list:

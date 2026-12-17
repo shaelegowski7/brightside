@@ -16,6 +16,17 @@ makes it skip the eBay lane), or run `python tools/scan_sync.py pull`.
     python tools/scan_sync.py seed          # once, or after editing the brand lists
     python tools/deploy_cloud_scan.py       # after code changes
 
+`seed` merges the laptop's eBay search cache into the cloud's (newer answer
+per search wins) rather than replacing it; the laptop never pulls the cloud's
+cache, so replacing it would make the next run pay again for a week of
+searches. eBay searches made on the laptop in the evening are therefore free
+for the next morning's run.
+
+Sundays the lane also rebuilds the wide list on Keepa (`rebuild_wide`, step
+`wide_list`, up to 5 hours allowed; 1-3 hours of tokens in practice). Its
+`wide.json` goes back to the database with the day's folder, and Monday's
+wide hunt uses the newest one. The seeded `WIDE` is only the fallback.
+
 `deploy_cloud_scan.py` sets the start command, restart policy (never: a
 crashed run must not repeat and spend the eBay quota again) and the cron
 schedule from `settings.json`, then uploads the working tree. It is a local

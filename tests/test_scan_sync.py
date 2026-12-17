@@ -114,3 +114,16 @@ def test_discord_post_has_a_selleramp_link_with_the_delivered_cost_on_every_find
     assert "B0TEST0002" in bets["description"] and "if it restocks" in bets["description"]
     assert near["description"] == "None."
     assert all(len(e["description"]) <= 4096 for e in (buys, bets, near))
+
+
+def test_seed_merges_the_search_cache_instead_of_overwriting_the_clouds(tmp_path, db_session):
+    scans, root = _vault(tmp_path)
+    cloud = {"a": {"at": 200, "items": ["cloud newer"]}, "b": {"at": 100, "items": []}}
+    scan_sync.put(db_session, scan_sync.STATE + "ebay_search_cache.json", json.dumps(cloud), "cloud")
+    _write(root / "ebay_search_cache.json",
+           json.dumps({"a": {"at": 150, "items": ["laptop older"]}, "c": {"at": 300, "items": ["laptop only"]}}))
+
+    scan_sync.seed(db_session, scans, root, TODAY)
+    merged = json.loads(db_session.get(ScanFile, scan_sync.STATE + "ebay_search_cache.json").content)
+    assert merged == {"a": {"at": 200, "items": ["cloud newer"]}, "b": {"at": 100, "items": []},
+                      "c": {"at": 300, "items": ["laptop only"]}}
