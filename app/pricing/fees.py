@@ -22,6 +22,14 @@ from app.decision.engine import FeeInput
 _SIZE_TIER_ORDER = ("small_standard", "standard", "large_standard")
 
 
+def _by_max_kg(table: dict, weight_kg: float) -> int | None:
+    """Price from a {max kg: pence} table: the first band the weight fits, or None if it's heavier than all."""
+    for max_kg, pence in sorted(table.items(), key=lambda kv: float(kv[0])):
+        if weight_kg <= float(max_kg):
+            return pence
+    return None
+
+
 @dataclass
 class SizeDims:
     weight_kg: float
@@ -73,9 +81,17 @@ class FeeTableProvider(FeeProvider):
             return f["small_parcel_pence"]
         medium = f["medium_parcel_max"]
         if dims.longest_cm <= medium["max_longest_cm"] and dims.dims_sum_cm <= medium["max_dims_sum_cm"]:
-            for max_kg, pence in sorted(f["medium_parcel_pence_by_max_kg"].items(), key=lambda kv: float(kv[0])):
-                if dims.weight_kg <= float(max_kg):
-                    return pence
+            pence = _by_max_kg(f["medium_parcel_pence_by_max_kg"], dims.weight_kg)
+            if pence is not None:
+                return pence
+        # Too big for Royal Mail: courier (Evri, Shae's choice since 12 Dec 2026).
+        # Length plus girth is the longest side plus twice the other two.
+        large = f.get("large_parcel_max")
+        if large and dims.longest_cm <= large["max_longest_cm"] \
+                and 2 * dims.dims_sum_cm - dims.longest_cm <= large["max_length_plus_girth_cm"]:
+            pence = _by_max_kg(f.get("large_parcel_pence_by_max_kg") or {}, dims.weight_kg)
+            if pence is not None:
+                return pence
         return f["large_pence"]
 
     def classify_size_tier(self, dims: SizeDims | None) -> str:

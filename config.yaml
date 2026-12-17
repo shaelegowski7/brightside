@@ -820,7 +820,14 @@ fees:
       2: 595                         # £5.55
       10: 785                        # £7.35
       20: 1235                       # £11.85
-    large_pence: 2000                # bigger than a medium parcel: courier. Placeholder.
+    # Bigger than a Royal Mail medium parcel: Evri (Shae's courier, 12 Dec 2026).
+    # Evri's limits are 120cm long and 245cm length + girth, 15kg max.
+    # Prices are Evri's published standard drop-off rates plus about £2 of packaging.
+    large_parcel_max: {max_longest_cm: 120, max_length_plus_girth_cm: 245}
+    large_parcel_pence_by_max_kg:
+      10: 870                        # £6.68 + £2
+      15: 1230                       # £10.28 + £2
+    large_pence: 2000                # anything Evri won't take: other courier. Placeholder.
   default_referral_pct: 0.15
   category_referral_pct:
     "Electronics": 0.08

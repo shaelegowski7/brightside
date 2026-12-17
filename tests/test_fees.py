@@ -163,6 +163,8 @@ class TestFbm:
                 "small_parcel_max": {"max_weight_kg": 2.0, "max_longest_cm": 45, "max_dims_sum_cm": 96},
                 "medium_parcel_max": {"max_longest_cm": 61, "max_dims_sum_cm": 153},
                 "medium_parcel_pence_by_max_kg": {2: 595, 10: 785, 20: 1235},
+                "large_parcel_max": {"max_longest_cm": 120, "max_length_plus_girth_cm": 245},
+                "large_parcel_pence_by_max_kg": {10: 870, 15: 1230},
                 "large_pence": 2000,
             },
         })
@@ -182,8 +184,12 @@ class TestFbm:
         (SizeDims(1.5, 50, 100), 595),        # too long for small, medium up to 2kg
         (SizeDims(2.5, 40, 90), 785),         # too heavy for small, medium up to 10kg
         (SizeDims(15, 60, 150), 1235),        # medium up to 20kg
-        (SizeDims(25, 60, 150), 2000),        # over 20kg
-        (SizeDims(5, 80, 160), 2000),         # too big for a medium parcel
+        (SizeDims(25, 60, 150), 2000),        # over 20kg and over Evri's 15kg
+        (SizeDims(5.42, 66.7, 125.2), 870),   # Gabby's Dollhouse box: too long for RM, Evri up to 10kg
+        (SizeDims(12, 80, 160), 1230),        # Evri up to 15kg
+        (SizeDims(16, 80, 160), 2000),        # over Evri's 15kg
+        (SizeDims(5, 121, 160), 2000),        # over Evri's 120cm
+        (SizeDims(5, 100, 180), 2000),        # length + girth 260cm, over Evri's 245cm
     ])
     def test_postage_by_parcel_size(self, dims, pence):
         assert self._provider().fbm_postage_pence(dims) == pence
