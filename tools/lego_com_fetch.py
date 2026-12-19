@@ -27,7 +27,7 @@ for p in range(1, 64):
         break
     time.sleep(1)
 print(len(items), "products", flush=True)
-rows = [i for i in items.values() if re.fullmatch(r"\d{4,6}", i["code"] or "") and re.search("AVAILABLE|BACKORDER", i["avail"] or "") and (i["price"] or 0) >= 800]
+rows = [i for i in items.values() if re.fullmatch(r"\d{4,6}", i["code"] or "") and re.search("AVAILABLE|BACKORDER", i["avail"] or "") and (i["price"] or 0) > 0]  # no £8 floor since 17 Dec 2026
 rows.sort(key=lambda i: i["code"])
 with open(out, "w", encoding="utf-8") as f:
     for i in rows:

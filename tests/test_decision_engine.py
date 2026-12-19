@@ -306,6 +306,21 @@ def test_new_cost_lines():
     assert r.net_profit_pence == 1122
 
 
+def test_fbm_charges_postage_instead_of_fulfilment_storage_prep_and_inbound():
+    """Same deal as test_new_cost_lines posted ourselves at £3.95: referral 375
+    only -> (375 + 7.5) * 1.2 = 459; no storage, prep or inbound; returns 50.
+    net = 2500 - 459 - 50 - 395 - 500 = 1096."""
+    fees = FeeInput(referral_fee_pence=375, fba_fulfilment_fee_pence=230, monthly_storage_fee_pence=27,
+                    estimated=False, fbm_postage_pence=395)
+    r = score_deal(_healthy(fees=fees), _full_cfg())
+    b = r.fees_breakdown
+    assert b["fulfilment"] == "FBM"
+    assert b["total_fees_pence"] == 459
+    assert b["fba_fulfilment_fee_pence"] == b["storage_cost_pence"] == b["prep_cost_pence"] == b["inbound_shipping_pence"] == 0
+    assert b["fbm_postage_pence"] == 395
+    assert r.net_profit_pence == 1096
+
+
 def test_estimated_fees_get_a_15pct_buffer():
     real = score_deal(_healthy(), _full_cfg()).fees_breakdown["total_fees_pence"]
     est_fees = FeeInput(referral_fee_pence=375, fba_fulfilment_fee_pence=230, monthly_storage_fee_pence=27, estimated=True)

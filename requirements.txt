@@ -17,3 +17,4 @@ supabase==2.31.0
 # app/google_sheet.py signs its service-account token (RS256). supabase-auth
 # already pulls this in; pinned here because the app imports it directly.
 pyjwt[crypto]==2.13.0
+tzdata==2026.3

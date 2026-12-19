@@ -70,3 +70,68 @@ def test_extract_ean_dispatches_to_argos_override():
     </script>
     """
     assert extract_ean("https://www.argos.co.uk/product/1234567", html) == "196388561070"
+
+
+# --- Shopify variant links (5 Dec 2026: Warrior Whey 500g at £17.99 matched the 1kg barcode) ---
+
+_SHOPIFY_PAGE = """
+<html><head><script src="https://cdn.shopify.com/s/files/theme.js"></script>
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"Product","name":"Warrior Whey Protein (Clearance)",
+ "gtin13":"5060756341364","offers":[{"@type":"Offer","price":"29.99","priceCurrency":"GBP"}]}
+</script></head><body></body></html>
+"""
+_SHOPIFY_PRODUCT = {"variants": [
+    {"id": 111, "title": "Salted Caramel / 1kg", "barcode": "5060756341364", "price": 2999},
+    {"id": 222, "title": "Salted Caramel / 500g", "barcode": "5060756346888", "price": 1799},
+    {"id": 333, "title": "Coconut / 500g", "barcode": "", "price": 1799},
+]}
+_SHOP_URL = "https://bodybuildingwarehouse.co.uk/products/warrior-whey-protein-clearance"
+
+
+def _fake_shopify(monkeypatch, product=_SHOPIFY_PRODUCT):
+    from app.matching import jsonld
+    seen = []
+
+    def fake_fetch(js_url):
+        seen.append(js_url)
+        return product
+    monkeypatch.setattr(jsonld, "_fetch_shopify_product", fake_fetch)
+    return seen
+
+
+def test_shopify_variant_link_uses_that_variants_barcode(monkeypatch):
+    seen = _fake_shopify(monkeypatch)
+    url = _SHOP_URL + "?variant=222&source=aw&utm_medium=Affiliates"
+    assert extract_ean(url, _SHOPIFY_PAGE) == "5060756346888"
+    assert seen == [_SHOP_URL + ".js"]
+
+
+def test_shopify_variant_without_barcode_gives_none_not_the_first_variants(monkeypatch):
+    _fake_shopify(monkeypatch)
+    assert extract_ean(_SHOP_URL + "?variant=333", _SHOPIFY_PAGE) is None
+
+
+def test_shopify_page_price_follows_the_linked_variant(monkeypatch):
+    from app.matching.jsonld import extract_price_pence
+    _fake_shopify(monkeypatch)
+    assert extract_price_pence(_SHOPIFY_PAGE, _SHOP_URL + "?variant=222") == 1799
+    assert extract_price_pence(_SHOPIFY_PAGE) == 2999   # no URL: the page's JSON-LD, as before
+
+
+def test_shopify_link_without_variant_keeps_the_page_barcode(monkeypatch):
+    seen = _fake_shopify(monkeypatch)
+    assert extract_ean(_SHOP_URL, _SHOPIFY_PAGE) == "5060756341364"
+    assert seen == []
+
+
+def test_shopify_product_json_unreadable_falls_back_to_page(monkeypatch):
+    _fake_shopify(monkeypatch, product=None)
+    assert extract_ean(_SHOP_URL + "?variant=222", _SHOPIFY_PAGE) == "5060756341364"
+
+
+def test_non_shopify_page_with_variant_param_makes_no_request(monkeypatch):
+    seen = _fake_shopify(monkeypatch)
+    html = _SHOPIFY_PAGE.replace("cdn.shopify.com", "cdn.example.com")
+    assert extract_ean("https://www.example-retailer.co.uk/products/widget?variant=222", html) == "5060756341364"
+    assert seen == []

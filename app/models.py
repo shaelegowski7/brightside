@@ -10,6 +10,7 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     String,
+    Text,
 )
 
 from .database import Base
@@ -523,3 +524,21 @@ class ProductCost(Base):
     source = Column(String, nullable=True)          # 'import' | 'manual'
     updated_by = Column(String, nullable=True)      # user email
     updated_at = Column(DateTime(timezone=True), default=utcnow)
+
+
+class ScanFile(Base):
+    """A scan output or state file shared between the laptop and the Railway
+    cron scan (tools/scan_sync.py): the cron job has no disk that lasts
+    between runs, and the laptop's vault isn't reachable from Railway.
+
+    path is relative to the vault's Scans folder ("2026-12-12-daily/
+    ebay_hunt.json"), or "_state/<name>" for a file in the repo root (the
+    eBay search cache). Kept only in the database: the brand lists and
+    results are business data and the code repository is public."""
+
+    __tablename__ = "scan_files"
+
+    path = Column(String, primary_key=True)
+    content = Column(Text, nullable=False)
+    origin = Column(String, nullable=False)          # 'laptop' | 'cloud'
+    updated_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)

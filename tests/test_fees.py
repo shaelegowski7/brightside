@@ -4,6 +4,8 @@ fbaFees/referralFeePercentage replace the SP-API getMyFeesEstimate plan
 (cost/eligibility bar too high for this project) for both fee components.
 `estimated` is only False when BOTH components are Keepa-sourced -- either
 one still falling back to the config table means the result is a guess."""
+import pytest
+
 from app import spapi_client
 from app.pricing.fees import FeeTableProvider, SizeDims, SpApiFeeProvider, build_fee_provider
 
@@ -139,3 +141,59 @@ class TestBuildFeeProvider:
         monkeypatch.setattr(spapi_client, "is_configured", lambda: True)
         provider = build_fee_provider(db_session, self._app_cfg())
         assert isinstance(provider, SpApiFeeProvider)
+
+
+class TestFbm:
+    """fees.fulfilment: fbm -- referral only, plus our own postage by parcel size."""
+
+    def _provider(self) -> FeeTableProvider:
+        return FeeTableProvider({
+            "fulfilment": "fbm",
+            "default_referral_pct": 0.15,
+            "category_referral_pct": {"Electronics": 0.08},
+            "fba_fee_by_size_tier_pence": {"small_standard": 230, "standard": 320, "large_standard": 450, "oversize": 900},
+            "monthly_storage_fee_pence": {"standard": 27, "oversize": 60},
+            "size_tier_thresholds_cm_kg": {
+                "small_standard": {"max_weight_kg": 0.46, "max_longest_cm": 35, "max_dims_sum_cm": 60},
+                "standard": {"max_weight_kg": 9.0, "max_longest_cm": 45, "max_dims_sum_cm": 90},
+                "large_standard": {"max_weight_kg": 23.0, "max_longest_cm": 61, "max_dims_sum_cm": 210},
+            },
+            "fbm": {
+                "small_parcel_pence": 395,
+                "small_parcel_max": {"max_weight_kg": 2.0, "max_longest_cm": 45, "max_dims_sum_cm": 96},
+                "medium_parcel_max": {"max_longest_cm": 61, "max_dims_sum_cm": 153},
+                "medium_parcel_pence_by_max_kg": {2: 595, 10: 785, 20: 1235},
+                "large_parcel_max": {"max_longest_cm": 120, "max_length_plus_girth_cm": 245},
+                "large_parcel_pence_by_max_kg": {10: 870, 15: 1230},
+                "large_pence": 2000,
+            },
+        })
+
+    def test_no_fba_fee_or_storage_and_keepa_fee_ignored(self):
+        fees = self._provider().get_fees("Electronics", 2000, SizeDims(0.5, 30, 60),
+                                         keepa_fulfilment_fee_pence=280, keepa_referral_pct=13.0)
+        assert fees.fba_fulfilment_fee_pence == 0
+        assert fees.monthly_storage_fee_pence == fees.q4_monthly_storage_fee_pence == 0
+        assert fees.referral_fee_pence == round(2000 * 0.13)
+        assert fees.fbm_postage_pence == 395
+        assert fees.estimated is False   # only the referral % matters under FBM
+
+    @pytest.mark.parametrize("dims, pence", [
+        (None, 395),                          # unknown -> small parcel
+        (SizeDims(1.9, 44, 95), 395),         # small parcel
+        (SizeDims(1.5, 50, 100), 595),        # too long for small, medium up to 2kg
+        (SizeDims(2.5, 40, 90), 785),         # too heavy for small, medium up to 10kg
+        (SizeDims(15, 60, 150), 1235),        # medium up to 20kg
+        (SizeDims(25, 60, 150), 2000),        # over 20kg and over Evri's 15kg
+        (SizeDims(5.42, 66.7, 125.2), 870),   # Gabby's Dollhouse box: too long for RM, Evri up to 10kg
+        (SizeDims(12, 80, 160), 1230),        # Evri up to 15kg
+        (SizeDims(16, 80, 160), 2000),        # over Evri's 15kg
+        (SizeDims(5, 121, 160), 2000),        # over Evri's 120cm
+        (SizeDims(5, 100, 180), 2000),        # length + girth 260cm, over Evri's 245cm
+    ])
+    def test_postage_by_parcel_size(self, dims, pence):
+        assert self._provider().fbm_postage_pence(dims) == pence
+
+    def test_unknown_fulfilment_mode_is_an_error(self):
+        with pytest.raises(ValueError):
+            FeeTableProvider({**TestBuildFeeProvider()._app_cfg()["fees"], "fulfilment": "fbx"})

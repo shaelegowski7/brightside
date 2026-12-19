@@ -154,6 +154,13 @@ hukd:
     - "Joybuy"
     - "Amazon"
 
+# tools/daily_scan.py. ebay_lane: cloud = the Railway cron service
+# (deploy/cloud-ebay-scan/) runs the eBay lane every morning, and the laptop's
+# run skips it and pulls the results into the vault instead. laptop = the
+# laptop runs it, as before 12 Dec 2026.
+daily_scan:
+  ebay_lane: cloud
+
 decision:
   inbound_shipping_pence: 40   # spec default £0.40/unit
   # Units in a typical order. Storage months = order_units / our share of
@@ -796,6 +803,31 @@ monitoring:
 # against Amazon's current published rates before trusting the numbers; every
 # ping using this table is marked fees=estimated regardless.
 fees:
+  # Who posts the order. fba: Amazon's fulfilment + storage fees, prep and
+  # inbound shipping. fbm: Amazon's referral fee only, plus our own postage
+  # + packaging (fees.fbm below). Shae, 12 Dec 2026: FBM until after Christmas.
+  fulfilment: fbm
+  # Royal Mail Tracked 48 online prices incl. VAT (royalmail.com, from Apr
+  # 2026; check the current price guide) + about 30-50p of packaging.
+  # Parcel limits: small 45x35x16cm up to 2kg, medium 61x46x46cm up to 20kg.
+  # Only the longest side and the sum of the sides are known, so the size
+  # check is approximate.
+  fbm:
+    small_parcel_pence: 395          # £3.65 + packaging
+    small_parcel_max: {max_weight_kg: 2.0, max_longest_cm: 45, max_dims_sum_cm: 96}
+    medium_parcel_max: {max_longest_cm: 61, max_dims_sum_cm: 153}
+    medium_parcel_pence_by_max_kg:   # up to this many kg -> pence
+      2: 595                         # £5.55
+      10: 785                        # £7.35
+      20: 1235                       # £11.85
+    # Bigger than a Royal Mail medium parcel: Evri (Shae's courier, 12 Dec 2026).
+    # Evri's limits are 120cm long and 245cm length + girth, 15kg max.
+    # Prices are Evri's published standard drop-off rates plus about £2 of packaging.
+    large_parcel_max: {max_longest_cm: 120, max_length_plus_girth_cm: 245}
+    large_parcel_pence_by_max_kg:
+      10: 870                        # £6.68 + £2
+      15: 1230                       # £10.28 + £2
+    large_pence: 2000                # anything Evri won't take: other courier. Placeholder.
   default_referral_pct: 0.15
   category_referral_pct:
     "Electronics": 0.08

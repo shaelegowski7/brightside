@@ -134,7 +134,7 @@ def main() -> None:
                     continue
                 if ptitle and not title_validate.titles_plausibly_match(raw.title, ptitle):
                     continue
-                page_price = None if blocked else jsonld.extract_price_pence(res.html or "")
+                page_price = None if blocked else jsonld.extract_price_pence(res.html or "", res.final_url)
                 add(asin, raw.buy_price_pence, source="hotukdeals_live", retailer=raw.retailer, shop_title=raw.title,
                     url=raw.url if blocked else res.final_url, seen=models.utcnow().strftime("%Y-%m-%d"),
                     match=how + (" (shop page blocked)" if blocked else ""), page_price=page_price)

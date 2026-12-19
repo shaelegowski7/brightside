@@ -1,7 +1,12 @@
 """Title-search HUKD posts on Keepa, cheap-screen, then full v2 check.
 
-python hukd_search.py terms.txt out.json
+python hukd_search.py terms.txt out.json [--smart]
 terms.txt lines: term | price | shop | must-contain (optional)
+
+--smart: the term is a shop's full product name (Argos, Smyths); match it
+with tools/title_match.py (short keyword queries, best-scoring candidate)
+instead of one Product Finder query on the whole name. must-contain is
+ignored; a match needs title_match.MIN_SCORE of the name's words.
 """
 import json
 import sys
@@ -19,6 +24,9 @@ from app.database import SessionLocal  # noqa: E402
 from app.decision.engine import DecisionConfig, cost_breakdown  # noqa: E402
 from app.pricing.fees import SizeDims, build_fee_provider  # noqa: E402
 from app.matching import title_search_cache  # noqa: E402
+from tools import title_match  # noqa: E402
+
+SMART = "--smart" in sys.argv
 
 db = SessionLocal()
 app_cfg = get_config()
@@ -36,7 +44,29 @@ for line in open(sys.argv[1], encoding="utf-8"):
     rows.append({"term": term, "price": round(float(price) * 100), "shop": shop, "must": must})
 
 found = {}
+if SMART:
+    title_match.set_corpus([r["term"] for r in rows])
 for r in rows:
+    if SMART:
+        try:
+            s1, sc, q = title_match.match(db, client, r["term"])
+        except Exception as e:
+            db.rollback()
+            print("ERR", r["term"], e, flush=True)
+            continue
+        if not s1:
+            print(f"NOMATCH {r['term']}  [query: {q}]", flush=True)
+            continue
+        est = s1.est_sell_price_pence
+        ratio = r["price"] / est if est else None
+        ok = sc >= title_match.MIN_SCORE
+        r.update(asin=s1.asin, ktitle=s1.title or "", est=est, ratio=ratio, ok=ok, score=round(sc, 2))
+        rs = f"({ratio:.0%})" if ratio else ""
+        print(f"{'OK ' if ok else 'WEAK'} {sc:.2f} {s1.asin} {g(r['price'])} vs 90d {g(est)} {rs} | "
+              f"{r['term'][:45]} -> {(s1.title or '')[:70]}  [query: {q}]", flush=True)
+        if ok:
+            found.setdefault(s1.asin, r)
+        continue
     try:
         hit, cached = title_search_cache.get_cached(db, r["term"])
         if hit and cached:

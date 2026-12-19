@@ -20,7 +20,7 @@ drops the Amazon and seller-count bans and protects through the price:
                no non-Amazon seller above 80% of the buy box (brand-controlled)
   price        sell = min(buy box now, 90-day avg buy box, Amazon's price)
                -- never a no-buy-box spike (76459 showed £27.99, sells £12.33)
-               £8-£150
+               up to £150 (no floor since 17 Dec 2026; was £8)
   money        >= 10% ROI (30% is the target, not the floor, since 28 Nov)
                and >= £3 at that price -> the max buy
   window       when Amazon is out of stock now, window_max prices at today's
@@ -56,10 +56,10 @@ MIN_MONTHLY = 5
 MIN_PER_SELLER = 0.0
 MAX_AMAZON_BB_PCT = 85.0
 MAX_TOP_SELLER_PCT = 80.0
-# £8, not £10: Barry M lip paint sold 6 in 2 days at £9.99 (bought £3.42,
-# ~£4.20 profit) -- the £3 / 30% money rule already stops cheap items that
-# don't pay, so the floor only needs to keep out the very small ones.
-MIN_SELL, MAX_SELL = 800, 15000
+# No floor since 17 Dec 2026 (was £8; Shae: "under £8 could still be a
+# bargain"). The £3 / 10% money rule already stops cheap items that don't
+# pay. Barry M lip paint sold 6 in 2 days at £9.99 (bought £3.42).
+MIN_SELL, MAX_SELL = 0, 15000
 # ROI floor 10% (was 30% until 28 Nov). Shae: "over 30% ROI is still a
 # target but £17 on £100 is still £17, lower to 10%". ebay_hunt prints the
 # ROI at the eBay price so the 30%+ ones stand out.
@@ -94,7 +94,7 @@ def main(brands_path: Path, out: Path, max_asins: int) -> None:
         params = {
             "brand": chunk, "productType": [0], "current_SALES_gte": 1,
             "monthlySold_gte": MIN_MONTHLY,
-            "avg90_BUY_BOX_SHIPPING_gte": MIN_SELL, "avg90_BUY_BOX_SHIPPING_lte": MAX_SELL,
+            "avg90_BUY_BOX_SHIPPING_gte": max(MIN_SELL, 1), "avg90_BUY_BOX_SHIPPING_lte": MAX_SELL,
             "sort": [["current_SALES", "asc"]], "perPage": 50,
         }
         try:
